@@ -7,14 +7,16 @@ background server, MCP bridge, or network connection**. Feedback lives in the
 browser and is copied as clean structured Markdown ready to paste into Claude
 Code, Codex, Cursor, or Antigravity.
 
-Click the extension icon on any `http(s)://` tab to toggle the overlay:
+Click the extension icon on any `http(s)://` tab (or press `Cmd+Shift+.` on
+macOS / `Ctrl+Shift+.` on Windows & Linux) to toggle the overlay:
 
 - **Edit** — hover-highlight elements and click to select one
 - **Pause animations** — freeze CSS animations / transitions while inspecting
 - **Area** — drag a rectangle to annotate multiple elements at once
 - **Hide markers** — show/hide the numbered annotation badges (1, 2, …)
-- **Copy Markdown** — copy all annotations as structured Markdown for your agent
-- **Clear all** — remove all annotations for the current page
+- **Capture screenshot** (camera icon) — hides the overlay for one frame, captures the visible tab via `activeTab`, crops to the selected/last-annotated element (or the full viewport), and copies the PNG to the clipboard; falls back to downloading `copydom-capture.png`. Images are never embedded in the exported Markdown.
+- **Copy Markdown** — copy all annotations as structured Markdown for your agent; appends a `## Recent Console / Runtime Errors` section when the page logged errors while the overlay was active
+- **Clear all** — remove all annotations for the current page (also clears the captured runtime error buffer)
 - **Close** — deactivate the overlay until the icon is clicked again
 - A floating **A pill** (bottom-right) collapses/expands the toolbar while active
 
@@ -91,6 +93,19 @@ Chrome loads it with no warnings: all icons (`icons/icon16.png`, `icon32.png`,
 Area annotations include `- **Type:** Area selection` and a `Matching Elements`
 list instead of a single selector.
 
+When the page logs uncaught errors, unhandled promise rejections, or
+`console.error` calls after the overlay is activated, **Copy Markdown** appends:
+
+```markdown
+## Recent Console / Runtime Errors
+
+- **error** (2026-01-01T00:00:00.000Z): `TypeError: Cannot read properties of undefined`
+```
+
+The buffer keeps the last 5 unique messages (each truncated to 300 chars), lives
+only in memory in the page, and is never sent anywhere. It is cleared by **Clear
+all** or on page reload.
+
 ### Host-native alternative
 
 You can collect the same visual feedback with a host-native picker such as
@@ -103,10 +118,10 @@ and for cases where you must not touch the project source.
 
 ```text
 extends/
-├── manifest.json      # MV3: activeTab, scripting, storage only (no host permissions)
-├── background.js      # Action click -> inject scripts or toggle; no network
-├── probe-main.js      # Runs in page MAIN world: React Fiber + Vue component stack probe
-├── content-ui.js      # Runs in ISOLATED world: all UI inside a Shadow DOM root
+├── manifest.json      # MV3 (0.1.0-alpha.2): activeTab, scripting, storage only (no host permissions)
+├── background.js      # Action click / shortcut -> inject or toggle; COPYDOM_CAPTURE_TAB via activeTab; no network
+├── probe-main.js      # MAIN world: React Fiber + Vue stack probe, runtime error ring buffer
+├── content-ui.js      # ISOLATED world: Shadow DOM UI, screenshot crop, Markdown export
 ├── icons/             # PNG icons (16 / 32 / 48 / 128)
 └── README.md
 ```
@@ -130,9 +145,21 @@ replies with `CustomEvent("copydom-extension:probe-response")` containing:
 
 - `reactComponents` — e.g. `<ChatApp> <Sidebar> <SidebarContent>`
 - `vueComponent` / `vueComponents` — e.g. `App > Sidebar`
-- `sourceFile` — e.g. `src/components/Sidebar.tsx:42` when dev source info is available
+- `sourceFile` — e.g. `src/components/Sidebar.tsx:42` when dev source info is available (React 19 `_debugStack` is used as a fallback when `_debugSource` is absent)
 
 The temporary attribute is removed immediately after the probe.
+
+**Keyboard shortcut:** `_execute_action` uses `Ctrl+Shift+Period`
+(`Command+Shift+Period` on macOS), which triggers the same toggle as clicking
+the toolbar icon. Change it anytime at `chrome://extensions/shortcuts`.
+
+**Screenshot capture:** clicking the camera button dispatches
+`{ type: "COPYDOM_CAPTURE_TAB" }` to `background.js`, which calls
+`chrome.tabs.captureVisibleTab` (covered by the `activeTab` grant — no new
+permissions). The overlay is hidden for the capture frame, the PNG is cropped to
+the selected/last-annotated element's `boundingBox` using
+`window.devicePixelRatio`, and copied via the Clipboard API; if image clipboard
+write fails it downloads `copydom-capture.png` instead.
 
 **Shadow DOM isolation:** the entire toolbar, highlight box, markers, popover,
 toast and pill live inside `#copydom-extension-root`'s shadow root with

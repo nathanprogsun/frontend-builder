@@ -506,8 +506,9 @@ async function cmdExtract(args, flags) {
   if (!url || flags.help) {
     log("Usage: frontend-builder extract <url> [outputDir] [--out <dir>] [--timeout <ms>]");
     log("");
-    log("Extracts real design tokens and desktop/mobile screenshots from a website.");
-    log("Writes to .frontend-builder/ by default; pass a second positional argument or --out <dir> to change it.");
+    log("Extracts real design tokens, a shadcn theme CSS, a DESIGN.md brief, and desktop/mobile screenshots from a website.");
+    log("Writes reference-tokens.json, shadcn-theme.css, DESIGN.md, desktop.png, mobile.png to .frontend-builder/ by default;");
+    log("pass a second positional argument or --out <dir> to change it.");
     log("Requires optional Playwright (`npm install -D playwright`); reuses local Chrome.");
     if (!url) process.exitCode = 1;
     return;

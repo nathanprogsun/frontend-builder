@@ -139,7 +139,14 @@ npx github:nathanprogsun/frontend-builder extract https://example.com ./tokens  
 Writes (to `.frontend-builder/` by default):
 
 - `.frontend-builder/reference-tokens.json` — colors, typography scale, radii,
-  shadows, container width, section padding, CSS variables, landmarks
+  shadows, container width, section padding, **motion tokens** (top transition
+  durations/easings), CSS variables, landmarks
+- `.frontend-builder/shadcn-theme.css` — deterministic Tailwind v4 `@theme inline`
+  + `:root` shadcn/ui variables with WCAG contrast-picked foregrounds; apply it
+  directly in `app/globals.css`
+- `.frontend-builder/DESIGN.md` — concise design-system brief for coding agents
+  (palette, typography + Google Font fallbacks, shape/spacing, motion, page
+  landmarks, do's & don'ts)
 - `.frontend-builder/desktop.png` — 1440×900 first screen
 - `.frontend-builder/mobile.png` — 390×844 first screen
 
@@ -207,18 +214,21 @@ See `skill/references/nextjs-rules.md` and
 
 A Manifest V3 overlay with a Shadow DOM UI that works on any `http(s)://` page:
 
+- **Toggle shortcut** — `Cmd+Shift+.` (macOS) / `Ctrl+Shift+.` toggles the overlay without clicking the icon
 - **Edit** — hover-highlight and click to select an element
 - **Pause animations** — freeze CSS animations/transitions while inspecting
 - **Area** — drag a rectangle to annotate multiple elements
 - **Hide markers** — show/hide numbered annotation badges (1, 2, …)
-- **Copy Markdown** — copy all annotations as structured Markdown
-- **Clear all** — remove annotations for the current page
+- **Capture screenshot** — camera button crops the selected/last-annotated element (or the viewport) and copies the PNG to the clipboard, falling back to downloading `copydom-capture.png`; images are never embedded in Markdown
+- **Copy Markdown** — copy all annotations as structured Markdown (appends a `## Recent Console / Runtime Errors` section when the page logged errors while the overlay was active)
+- **Clear all** — remove annotations for the current page (and clear captured runtime errors)
 - **Close** — deactivate until the icon is clicked again
 
 It injects `probe-main.js` (MAIN world) to read React Fiber / Vue component
-stacks and `content-ui.js` (ISOLATED world) for the Shadow DOM UI only when you
-click the icon. Annotations persist per URL in `chrome.storage.local`. Full
-details and troubleshooting are in [`extends/README.md`](./extends/README.md).
+stacks and capture runtime console errors, and `content-ui.js` (ISOLATED world)
+for the Shadow DOM UI only when you click the icon. Annotations persist per URL
+in `chrome.storage.local`. Full details and troubleshooting are in
+[`extends/README.md`](./extends/README.md).
 
 ## CLI reference
 
@@ -246,6 +256,7 @@ details and troubleshooting are in [`extends/README.md`](./extends/README.md).
     "scale": { "h1": {}, "h2": {}, "body": {}, "button": {}, "code": {} }
   },
   "shapeAndSpacing": { "radii": ["6px", "12px", "9999px"], "shadows": ["..."], "containerMaxWidth": "1200px", "sectionPaddingY": "80px" },
+  "motion": { "topDurations": [{ "value": "0.2s", "count": 14 }], "topEasings": [{ "value": "ease", "count": 12 }] },
   "cssVariables": { "--primary": "#2563eb" },
   "landmarks": [{ "tag": "header", "height": 64, "textPreview": "..." }, { "tag": "main", "sections": [] }]
 }
@@ -275,6 +286,7 @@ frontend-builder/
 │   └── extractor/               # synced copy so `npx skills add` installs a self-contained skill
 ├── extractor/
 │   ├── token-extractor-core.js  # zero-dependency browser-side extractor
+│   ├── formatters.mjs           # deterministic shadcn-theme.css + DESIGN.md formatters
 │   └── playwright-runner.mjs    # optional fallback (local Chrome first)
 ├── extends/                     # zero-server MV3 Chrome extension (load unpacked)
 │   ├── manifest.json

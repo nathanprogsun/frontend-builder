@@ -18,6 +18,7 @@ import { mkdir, writeFile, readFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { createRequire } from "node:module";
+import { generateDesignMd, generateShadcnThemeCss } from "./formatters.mjs";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -243,15 +244,19 @@ export async function extractWithPlaywright(url, options = {}) {
   const desktopShot = path.join(outDir, "desktop.png");
   const mobileShot = path.join(outDir, "mobile.png");
   const tokensPath = path.join(outDir, "reference-tokens.json");
+  const themeCssPath = path.join(outDir, "shadcn-theme.css");
+  const designMdPath = path.join(outDir, "DESIGN.md");
 
   await writeFile(desktopShot, results.desktop.screenshot);
   await writeFile(mobileShot, results.mobile.screenshot);
   await writeFile(tokensPath, JSON.stringify(tokens, null, 2) + "\n", "utf8");
+  await writeFile(themeCssPath, generateShadcnThemeCss(tokens), "utf8");
+  await writeFile(designMdPath, generateDesignMd(tokens), "utf8");
 
   return {
     tokens,
     outputDir: outDir,
-    files: [tokensPath, desktopShot, mobileShot],
+    files: [tokensPath, themeCssPath, designMdPath, desktopShot, mobileShot],
   };
 }
 
@@ -284,6 +289,8 @@ function printHelp() {
       "Extracts real design tokens from a public website using Playwright",
       "(reuses local Google Chrome when available) and saves:",
       "  <out>/reference-tokens.json",
+      "  <out>/shadcn-theme.css  (Tailwind v4 @theme inline + :root variables)",
+      "  <out>/DESIGN.md         (design system brief for coding agents)",
       "  <out>/desktop.png   (1440x900)",
       "  <out>/mobile.png    (390x844)",
       "",

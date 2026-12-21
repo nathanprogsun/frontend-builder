@@ -62,12 +62,38 @@ chrome.action.onClicked.addListener(async (tab) => {
   }
 });
 
-chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
+chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   if (!message || typeof message !== "object") return undefined;
 
   if (message.type === "COPYDOM_PING") {
     sendResponse({ ok: true, mode: "local" });
     return undefined;
+  }
+
+  if (message.type === "COPYDOM_CAPTURE_TAB") {
+    // Uses the activeTab grant from the toolbar/shortcut action — no new
+    // permissions, no host permissions, and nothing leaves the browser.
+    const windowId =
+      sender && sender.tab && typeof sender.tab.windowId === "number"
+        ? sender.tab.windowId
+        : undefined;
+    try {
+      chrome.tabs.captureVisibleTab(windowId, { format: "png" }, (dataUrl) => {
+        if (chrome.runtime.lastError || !dataUrl) {
+          sendResponse({
+            ok: false,
+            error:
+              (chrome.runtime.lastError && chrome.runtime.lastError.message) ||
+              "captureVisibleTab failed",
+          });
+          return;
+        }
+        sendResponse({ ok: true, dataUrl });
+      });
+    } catch (error) {
+      sendResponse({ ok: false, error: error?.message || String(error) });
+    }
+    return true; // async sendResponse
   }
 
   return undefined;

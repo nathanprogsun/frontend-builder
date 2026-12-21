@@ -8,7 +8,7 @@
  *   2. Call extractDesignTokens()
  *
  * The function returns a JSON-serializable object:
- *   { meta, colors, typography, shapeAndSpacing, cssVariables, landmarks }
+ *   { meta, colors, typography, shapeAndSpacing, motion, cssVariables, landmarks }
  *
  * Constraints honored:
  *   - Colors are normalized to lowercase hex; transparent colors are ignored.
@@ -416,6 +416,37 @@
     return round(parsed * factor) + "px";
   }
 
+  function splitCssList(value) {
+    var parts = [];
+    var current = "";
+    var depth = 0;
+    var text = String(value || "");
+    for (var i = 0; i < text.length; i++) {
+      var ch = text.charAt(i);
+      if (ch === "(") {
+        depth++;
+      } else if (ch === ")" && depth > 0) {
+        depth--;
+      }
+      if (ch === "," && depth === 0) {
+        parts.push(current);
+        current = "";
+        continue;
+      }
+      current += ch;
+    }
+    parts.push(current);
+    return parts;
+  }
+
+  function parseTimeToMs(value) {
+    var match = String(value || "").trim().toLowerCase().match(/^(-?\d*\.?\d+)(ms|s)$/);
+    if (!match) return null;
+    var amount = parseFloat(match[1]);
+    if (isNaN(amount)) return null;
+    return match[2] === "s" ? amount * 1000 : amount;
+  }
+
   function parseLengthNumber(value) {
     if (!value) return null;
     var match = String(value).match(/^(-?\d+(?:\.\d+)?)px$/);
@@ -709,6 +740,8 @@
     var accentScores = new Map(); // hex -> score
     var radiusCounts = new Map(); // radius -> count
     var shadowCounts = new Map(); // shadow -> count
+    var motionDurationCounts = new Map(); // transition-duration -> count
+    var motionEasingCounts = new Map(); // transition-timing-function -> count
     var maxWidthCounts = new Map(); // px -> count
     var containerWidthCounts = new Map(); // px -> count
     var sectionPaddingCounts = new Map(); // px -> count
@@ -914,6 +947,27 @@
         var shadow = normalizeValue(style.boxShadow);
         if (shadow && shadow !== "none") {
           shadowCounts.set(shadow, (shadowCounts.get(shadow) || 0) + 1);
+        }
+
+        // --- Motion: non-zero transition durations + their timing functions ---
+        var transitionDuration = normalizeValue(style.transitionDuration || "");
+        if (transitionDuration) {
+          var durationParts = splitCssList(transitionDuration);
+          var easingRaw = normalizeValue(style.transitionTimingFunction || "");
+          var easingParts = easingRaw ? splitCssList(easingRaw) : [];
+          for (var md = 0; md < durationParts.length; md++) {
+            var durationValue = normalizeValue(durationParts[md]).toLowerCase();
+            if (!durationValue) continue;
+            var durationMs = parseTimeToMs(durationValue);
+            if (durationMs === null || durationMs <= 0) continue;
+            motionDurationCounts.set(durationValue, (motionDurationCounts.get(durationValue) || 0) + 1);
+            if (easingParts.length) {
+              var easingValue = normalizeValue(easingParts[md % easingParts.length]).toLowerCase();
+              if (easingValue && easingValue !== "initial") {
+                motionEasingCounts.set(easingValue, (motionEasingCounts.get(easingValue) || 0) + 1);
+              }
+            }
+          }
         }
 
         // --- Container / spacing heuristics ---
@@ -1266,6 +1320,22 @@
     var radii = sortedValues(radiusCounts, 8);
     var shadows = sortedValues(shadowCounts, 5);
 
+    function sortedCountEntries(counts, limit) {
+      return Array.from(counts.entries())
+        .sort(function (a, b) {
+          return b[1] - a[1] || String(a[0]).localeCompare(String(b[0]));
+        })
+        .slice(0, limit)
+        .map(function (entry) {
+          return { value: entry[0], count: entry[1] };
+        });
+    }
+
+    var motion = {
+      topDurations: sortedCountEntries(motionDurationCounts, 5),
+      topEasings: sortedCountEntries(motionEasingCounts, 5),
+    };
+
     var containerMaxWidth = null;
     var maxWidthCandidates = sortedValues(maxWidthCounts, 1);
     if (maxWidthCandidates.length) {
@@ -1329,6 +1399,7 @@
         containerMaxWidth: containerMaxWidth,
         sectionPaddingY: sectionPaddingY,
       },
+      motion: motion,
       cssVariables: collectCssVariables(doc, colorCache, ctxRef),
       landmarks: collectLandmarks(win, doc),
     };

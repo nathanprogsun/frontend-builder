@@ -10,6 +10,12 @@
  * Events:
  *   request  "copydom-extension:probe-request"  detail: JSON { token, attr }
  *   response "copydom-extension:probe-response" detail: JSON { token, ... }
+ *   get      "copydom:get-errors"               -> "copydom:errors-result" detail: JSON { errors }
+ *   clear    "copydom:clear-errors"
+ *
+ * Runtime error capture: while active, uncaught errors, unhandled rejections
+ * and console.error calls are stored in a small in-memory ring buffer (last 5
+ * unique messages, each truncated to 300 chars). Nothing is sent off-device.
  */
 
 (() => {
@@ -18,7 +24,102 @@
 
   const REQUEST_EVENT = "copydom-extension:probe-request";
   const RESPONSE_EVENT = "copydom-extension:probe-response";
+  const GET_ERRORS_EVENT = "copydom:get-errors";
+  const ERRORS_RESULT_EVENT = "copydom:errors-result";
+  const CLEAR_ERRORS_EVENT = "copydom:clear-errors";
   const DEFAULT_ATTR = "data-copydom-probe";
+  const ERROR_LIMIT = 5;
+  const ERROR_MAX_LENGTH = 300;
+  const runtimeErrors = [];
+
+  function formatErrorArg(arg) {
+    if (arg instanceof Error) {
+      return arg.stack ? String(arg.stack) : String(arg.message || arg.name || "Error");
+    }
+    if (typeof arg === "string") return arg;
+    if (arg === null || arg === undefined) return String(arg);
+    if (typeof arg === "object") {
+      try {
+        return JSON.stringify(arg);
+      } catch {
+        try {
+          return String(arg);
+        } catch {
+          return "[object]";
+        }
+      }
+    }
+    return String(arg);
+  }
+
+  function pushRuntimeError(type, message) {
+    let text = String(message == null ? "" : message).replace(/\s+/g, " ").trim();
+    if (!text) return;
+    if (text.length > ERROR_MAX_LENGTH) text = text.slice(0, ERROR_MAX_LENGTH);
+    const kind = String(type || "error");
+    // Unique messages only: skip an exact duplicate already in the buffer.
+    for (const existing of runtimeErrors) {
+      if (existing && existing.type === kind && existing.message === text) return;
+    }
+    runtimeErrors.push({
+      type: kind,
+      message: text,
+      timestamp: new Date().toISOString()
+    });
+    while (runtimeErrors.length > ERROR_LIMIT) runtimeErrors.shift();
+  }
+
+  window.addEventListener("error", (event) => {
+    try {
+      const error = event && event.error;
+      let message = error && error.message ? error.message : event && event.message ? event.message : "Script error";
+      if (event && event.filename) {
+        message += ` (${event.filename}${event.lineno ? `:${event.lineno}` : ""})`;
+      }
+      pushRuntimeError("error", message);
+    } catch {
+      // never interfere with the page
+    }
+  });
+
+  window.addEventListener("unhandledrejection", (event) => {
+    try {
+      const reason = event && event.reason;
+      const message =
+        reason && typeof reason === "object" && "message" in reason
+          ? reason.message
+          : formatErrorArg(reason);
+      pushRuntimeError("unhandledrejection", message || "Unhandled rejection");
+    } catch {
+      // never interfere with the page
+    }
+  });
+
+  try {
+    const originalConsoleError = console.error.bind(console);
+    console.error = function (...args) {
+      try {
+        pushRuntimeError("console.error", args.map(formatErrorArg).join(" "));
+      } catch {
+        // never interfere with the page
+      }
+      return originalConsoleError(...args);
+    };
+  } catch {
+    // ignore if console cannot be wrapped
+  }
+
+  document.addEventListener(GET_ERRORS_EVENT, () => {
+    document.dispatchEvent(
+      new CustomEvent(ERRORS_RESULT_EVENT, {
+        detail: JSON.stringify({ errors: runtimeErrors.slice() })
+      })
+    );
+  });
+
+  document.addEventListener(CLEAR_ERRORS_EVENT, () => {
+    runtimeErrors.length = 0;
+  });
 
   const SKIP_NAMES = new Set([
     "Fragment",
@@ -108,6 +209,30 @@
     return String(fileName);
   }
 
+  // React 19 dev mode stores an Error stack on fiber._debugStack when
+  // _debugSource is absent. Extract the first "file:line" hint from it.
+  function sourceFromDebugStack(fiber) {
+    if (!fiber) return null;
+    let stack = null;
+    try {
+      stack = fiber._debugStack && fiber._debugStack.stack;
+    } catch {
+      stack = null;
+    }
+    if (typeof stack !== "string" || !stack) return null;
+    const frames = stack.split("\n");
+    for (const frame of frames) {
+      const match = frame.match(/(?:\(|at\s+)([^\s()]+?):(\d+)(?::\d+)?\)?\s*$/);
+      if (!match) continue;
+      const file = match[1];
+      if (!file || /^(?:Error|at)$/i.test(file)) continue;
+      const line = match[2];
+      const shortFile = file.replace(/^https?:\/\/[^/]+\//, "");
+      return `${shortFile}:${line}`;
+    }
+    return null;
+  }
+
   function sourceFromFiber(fiber) {
     if (!fiber) return null;
     let cursor = fiber;
@@ -116,7 +241,8 @@
       const source =
         formatSource(cursor._debugSource) ||
         formatSource(cursor.__source) ||
-        (cursor._debugOwner && formatSource(cursor._debugOwner._debugSource));
+        (cursor._debugOwner && formatSource(cursor._debugOwner._debugSource)) ||
+        sourceFromDebugStack(cursor);
       if (source) return source;
       if (!cursor._debugOwner || cursor._debugOwner === cursor) break;
       cursor = cursor._debugOwner;

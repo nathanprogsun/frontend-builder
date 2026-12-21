@@ -18,6 +18,7 @@ Paths in this skill (relative to this `SKILL.md`):
 - `references/nextjs-rules.md` — Next.js App Router + shadcn/ui + Tailwind conventions.
 - `references/edit-constraints.md` — anti-drift, minimal-diff editing rules.
 - `extractor/token-extractor-core.js` — zero-dependency browser-side token extraction engine (`extractDesignTokens()`).
+- `extractor/formatters.mjs` — deterministic formatters: `generateShadcnThemeCss(tokens)` and `generateDesignMd(tokens)`.
 - `extractor/playwright-runner.mjs` — optional Playwright fallback used by `npx github:nathanprogsun/frontend-builder extract <url>`.
 
 If `extractor/token-extractor-core.js` is missing in this skill folder (for example a partial manual copy), use `npx github:nathanprogsun/frontend-builder extract <url>` for the CLI fallback, or ask the user to reinstall the skill with `npx github:nathanprogsun/frontend-builder install-skill`.
@@ -75,8 +76,9 @@ Vite + React project, work in place instead.
 1. Open the reference URL at desktop `1440×900`, wait for load and fonts.
 2. Inject the contents of `extractor/token-extractor-core.js` into the page and call `extractDesignTokens()`.
 3. Save the returned JSON to `.frontend-builder/reference-tokens.json`.
-4. Take first-screen screenshots: `.frontend-builder/desktop.png` (1440×900).
-5. Repeat at mobile `390×844` and save `.frontend-builder/mobile.png` (tokens JSON stays the desktop capture).
+4. Generate `.frontend-builder/shadcn-theme.css` and `.frontend-builder/DESIGN.md` from the tokens (e.g. with `generateShadcnThemeCss(tokens)` / `generateDesignMd(tokens)` from `extractor/formatters.mjs`, or let the CLI below write them).
+5. Take first-screen screenshots: `.frontend-builder/desktop.png` (1440×900).
+6. Repeat at mobile `390×844` and save `.frontend-builder/mobile.png` (tokens JSON stays the desktop capture).
 
 > **Host note — Antigravity:** the Antigravity built-in browser subagent runs in an isolated sandbox and does **not** support `page.evaluate` / `addScriptTag` injection of external scripts. In Antigravity:
 > - Extract reference tokens with `npx github:nathanprogsun/frontend-builder extract <url>` (or a Chrome DevTools MCP browser) — not with the built-in browser.
@@ -88,15 +90,17 @@ Vite + React project, work in place instead.
 npx github:nathanprogsun/frontend-builder extract <url> [outputDir]
 ```
 
-This writes `.frontend-builder/reference-tokens.json`, `.frontend-builder/desktop.png` and `.frontend-builder/mobile.png` (pass a second positional `outputDir` or `--out <dir>` to write elsewhere). Playwright is optional: if it is missing, the command prints `npm install -D playwright` (it reuses local Google Chrome first, so no Chromium download is usually needed). If a captcha / Cloudflare challenge is detected, the runner aborts — **never attempt to bypass it**; ask the user to open the URL in a visible browser and share a screenshot or tokens, or to run token extraction in the host browser.
+This writes `.frontend-builder/reference-tokens.json`, `.frontend-builder/shadcn-theme.css` (Tailwind v4 `@theme inline` + `:root` variables with WCAG-picked foregrounds), `.frontend-builder/DESIGN.md` (palette, typography, shape/spacing, motion tokens, landmarks, do's & don'ts), `.frontend-builder/desktop.png` and `.frontend-builder/mobile.png` (pass a second positional `outputDir` or `--out <dir>` to write elsewhere). Playwright is optional: if it is missing, the command prints `npm install -D playwright` (it reuses local Google Chrome first, so no Chromium download is usually needed). If a captcha / Cloudflare challenge is detected, the runner aborts — **never attempt to bypass it**; ask the user to open the URL in a visible browser and share a screenshot or tokens, or to run token extraction in the host browser.
 
 If neither browser path is available, tell the user tokens could not be extracted and proceed only with the information they can provide (screenshots, brand colors). Do not invent token values silently.
 
 ### 3. Apply tokens to the project
 
-Use `.frontend-builder/reference-tokens.json` (schema: `meta`, `colors`, `typography`, `shapeAndSpacing`, `cssVariables`, `landmarks`):
+**Read `.frontend-builder/DESIGN.md` first** — it summarizes the palette, contrast notes, typography scale, open-source Google Font fallbacks for proprietary fonts, shape/spacing, motion tokens, page landmarks, and do's & don'ts. Then **apply `.frontend-builder/shadcn-theme.css` directly into `app/globals.css`** (merge its `:root` variables / `.dark` block into the existing file, keeping the project's `@import` and `@theme inline` setup intact; use `src/app/globals.css` when the project uses `src/app/`).
 
-- **Colors → `app/globals.css`**: write hex values into the `:root` semantic variables (keep the shadcn `@theme inline` / custom-variant setup intact):
+You can also consult `.frontend-builder/reference-tokens.json` (schema: `meta`, `colors`, `typography`, `shapeAndSpacing`, `motion`, `cssVariables`, `landmarks`):
+
+- **Colors → `app/globals.css`**: the generated `shadcn-theme.css` already maps tokens to shadcn variables (with WCAG relative-luminance contrast for `--primary-foreground`); write hex values into the `:root` semantic variables (keep the shadcn `@theme inline` / custom-variant setup intact):
 
   | Token | CSS variable |
   | --- | --- |
@@ -112,6 +116,7 @@ Use `.frontend-builder/reference-tokens.json` (schema: `meta`, `colors`, `typogr
   If a dark theme is evident (dark canvas), also provide a sensible `.dark` override; never break the existing light/dark structure. Prefer these variables over hard-coded arbitrary colors in components.
 - **Typography → `app/layout.tsx`**: pick the closest free Google font using the mapping table in `references/nextjs-rules.md`, load it with `next/font/google` (`display: "swap"`, `variable: "--font-sans"`), and configure sizes/weights from `typography.scale` (`h1`, `h2`, `body`, `button`, `code`). Use `typography.loadedFonts` only as a signal of the reference site's font character.
 - **Shape & spacing**: encode `shapeAndSpacing.shadows`, `containerMaxWidth`, `sectionPaddingY`, and radii as CSS variables/utilities or Tailwind classes. Match section rhythm to `landmarks` (header height, section order, headings).
+- **Motion**: reuse `motion.topDurations` / `motion.topEasings` for hover, focus, and reveal transitions instead of inventing arbitrary timings.
 - Respect existing project conventions; if the project uses `src/app/`, use `src/app/globals.css` instead.
 
 ### 4. Build the page
@@ -143,6 +148,7 @@ The pasted Markdown typically includes:
 - `React Components` / `Vue Components` component stack
 - `Source` file (may be `null` in dev/production builds — do not wait for it)
 - `Bounding Box`, `Nearby Text`, and (for area selections) `Matching Elements`
+- Optional `## Recent Console / Runtime Errors` section appended when the page logged runtime errors while the overlay was active
 
 ### Workflow
 

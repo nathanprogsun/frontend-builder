@@ -22,6 +22,10 @@
   const PROBE_ATTR = "data-copydom-probe";
   const PROBE_REQUEST_EVENT = "copydom-extension:probe-request";
   const PROBE_RESPONSE_EVENT = "copydom-extension:probe-response";
+  const CAPTURE_MESSAGE = "COPYDOM_CAPTURE_TAB";
+  const GET_ERRORS_EVENT = "copydom:get-errors";
+  const ERRORS_RESULT_EVENT = "copydom:errors-result";
+  const CLEAR_ERRORS_EVENT = "copydom:clear-errors";
   const DEFAULT_STATUS = "pending";
 
   const state = {
@@ -40,6 +44,7 @@
     dragging: false,
     dragStart: null,
     dragCurrent: null,
+    capturing: false,
     toastTimer: null,
     rafPending: false
   };
@@ -658,6 +663,15 @@
     .ag-popover .ag-btn[data-action="cancel"]:hover {
       background: rgba(255, 255, 255, 0.08); color: #fafafa;
     }
+    .ag-popover .ag-btn[data-action="capture"] {
+      width: 30px; padding: 0; color: #a1a1aa;
+    }
+    .ag-popover .ag-btn[data-action="capture"]:hover {
+      background: rgba(255, 255, 255, 0.08); color: #ffffff;
+    }
+    .ag-popover .ag-btn[data-action="capture"] svg {
+      width: 16px; height: 16px; display: block; pointer-events: none;
+    }
     .ag-popover .ag-btn[data-action="add"],
     .ag-popover .ag-btn.ag-primary {
       background: #3b82f6; color: #ffffff; font-weight: 500; padding: 0 14px;
@@ -715,6 +729,10 @@
             <svg class="ag-ico-eye-off" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" hidden><path d="M3 3l18 18"/><path d="M10.6 5.2A10.4 10.4 0 0 1 12 5c6.5 0 10 7 10 7a17.6 17.6 0 0 1-3.2 4.2"/><path d="M6.6 6.7C3.7 8.5 2 12 2 12s3.5 7 10 7c1.5 0 2.9-.4 4.1-1"/><path d="M9.9 9.9a3 3 0 0 0 4.2 4.2"/></svg>
             <span class="ag-sr">Hide markers</span>
           </button>
+          <button type="button" class="ag-btn" data-action="capture" aria-label="Capture screenshot" title="Capture screenshot" data-tip="Capture screenshot">
+            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 7h3l1.5-2h7L17 7h3a1 1 0 0 1 1 1v10a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V8a1 1 0 0 1 1-1z"/><circle cx="12" cy="13" r="3.5"/></svg>
+            <span class="ag-sr">Capture screenshot</span>
+          </button>
           <button type="button" class="ag-btn ag-primary" data-action="copy" aria-label="Copy Markdown" title="Copy all annotations as structured Markdown" data-tip="Copy Markdown">
             <svg class="ag-ico-copy" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="12" height="12" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
             <svg class="ag-ico-check" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" hidden><polyline points="20 6 9 17 4 12"/></svg>
@@ -744,6 +762,9 @@
           <div class="ag-popover-meta" id="ag-popover-meta"></div>
           <textarea class="ag-textarea" id="ag-textarea" placeholder="What should change?" rows="3"></textarea>
           <div class="ag-popover-actions">
+            <button type="button" class="ag-btn" data-action="capture" aria-label="Capture screenshot" title="Capture screenshot">
+              <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 7h3l1.5-2h7L17 7h3a1 1 0 0 1 1 1v10a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V8a1 1 0 0 1 1-1z"/><circle cx="12" cy="13" r="3.5"/></svg>
+            </button>
             <button type="button" class="ag-btn" data-action="cancel">Cancel</button>
             <button type="button" class="ag-btn ag-primary" data-action="add" disabled>Add</button>
           </div>
@@ -1383,10 +1404,235 @@
   }
 
   // ---------------------------------------------------------------------------
+  // Screenshot capture (activeTab + clipboard; never embedded in Markdown)
+  // ---------------------------------------------------------------------------
+
+  function nextFrame() {
+    return new Promise((resolve) => {
+      window.requestAnimationFrame(() => resolve());
+    });
+  }
+
+  function requestTabCapture() {
+    return new Promise((resolve) => {
+      if (typeof chrome === "undefined" || !chrome.runtime || typeof chrome.runtime.sendMessage !== "function") {
+        resolve(null);
+        return;
+      }
+      try {
+        chrome.runtime.sendMessage({ type: CAPTURE_MESSAGE }, (response) => {
+          if (chrome.runtime.lastError) {
+            resolve(null);
+            return;
+          }
+          if (response && response.ok && typeof response.dataUrl === "string") {
+            resolve(response.dataUrl);
+          } else {
+            resolve(null);
+          }
+        });
+      } catch {
+        resolve(null);
+      }
+    });
+  }
+
+  function captureTargetRect() {
+    if (isElement(state.selected) && state.selected.isConnected) {
+      const rect = state.selected.getBoundingClientRect();
+      if (rect.width > 0 && rect.height > 0) return rect;
+    }
+    for (let i = state.annotations.length - 1; i >= 0; i--) {
+      const annotation = state.annotations[i];
+      if (!annotation) continue;
+      const el = resolveAnnotationElement(annotation);
+      if (el && el.isConnected) {
+        const rect = el.getBoundingClientRect();
+        if (rect.width > 0 && rect.height > 0) return rect;
+      }
+      if (annotation.boundingBox && annotation.boundingBox.width > 0 && annotation.boundingBox.height > 0) {
+        return annotation.boundingBox;
+      }
+    }
+    return null;
+  }
+
+  function loadImage(dataUrl) {
+    return new Promise((resolve, reject) => {
+      const img = new Image();
+      img.onload = () => resolve(img);
+      img.onerror = () => reject(new Error("Could not decode capture"));
+      img.src = dataUrl;
+    });
+  }
+
+  function dataUrlToBlob(dataUrl) {
+    const parts = String(dataUrl).split(",");
+    const header = parts[0] || "";
+    const body = parts[1] || "";
+    const mimeMatch = header.match(/data:([^;]+)/);
+    const mime = mimeMatch ? mimeMatch[1] : "image/png";
+    const binary = header.indexOf(";base64") !== -1 ? atob(body) : decodeURIComponent(body);
+    const bytes = new Uint8Array(binary.length);
+    for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+    return new Blob([bytes], { type: mime });
+  }
+
+  async function cropCaptureBlob(dataUrl) {
+    const img = await loadImage(dataUrl);
+    const dpr = window.devicePixelRatio || 1;
+    const viewportWidth = Math.max(1, window.innerWidth);
+    const viewportHeight = Math.max(1, window.innerHeight);
+    const captureWidth = img.naturalWidth || round(viewportWidth * dpr);
+    const captureHeight = img.naturalHeight || round(viewportHeight * dpr);
+    const scaleX = captureWidth / viewportWidth;
+    const scaleY = captureHeight / viewportHeight;
+
+    let sx = 0;
+    let sy = 0;
+    let sw = captureWidth;
+    let sh = captureHeight;
+
+    const rect = captureTargetRect();
+    if (rect) {
+      const rawX = rect.x != null ? rect.x : rect.left;
+      const rawY = rect.y != null ? rect.y : rect.top;
+      const x = Math.max(0, Math.min(viewportWidth, Number(rawX) || 0));
+      const y = Math.max(0, Math.min(viewportHeight, Number(rawY) || 0));
+      const width = Math.min(viewportWidth - x, Math.max(0, Number(rect.width) || 0));
+      const height = Math.min(viewportHeight - y, Math.max(0, Number(rect.height) || 0));
+      if (width > 0 && height > 0) {
+        sx = Math.round(x * scaleX);
+        sy = Math.round(y * scaleY);
+        sw = Math.max(1, Math.min(Math.round(width * scaleX), captureWidth - sx));
+        sh = Math.max(1, Math.min(Math.round(height * scaleY), captureHeight - sy));
+      }
+    }
+
+    const canvas = document.createElement("canvas");
+    canvas.width = sw;
+    canvas.height = sh;
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return dataUrlToBlob(dataUrl);
+    ctx.drawImage(img, sx, sy, sw, sh, 0, 0, sw, sh);
+    const cropped = await new Promise((resolve) => {
+      try {
+        canvas.toBlob((blob) => resolve(blob), "image/png");
+      } catch {
+        resolve(null);
+      }
+    });
+    return cropped || dataUrlToBlob(dataUrl);
+  }
+
+  function downloadBlob(blob, filename) {
+    try {
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = filename;
+      link.style.display = "none";
+      (document.body || document.documentElement).appendChild(link);
+      link.click();
+      link.remove();
+      window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+    } catch {
+      // ignore download failures
+    }
+  }
+
+  async function captureScreenshot() {
+    if (!built || !host) return;
+    if (state.capturing) return;
+    state.capturing = true;
+    const previousOpacity = host.style.opacity;
+    // Hide the overlay for the capture frame so the UI is not in the PNG.
+    host.style.opacity = "0";
+    try {
+      await nextFrame();
+      await nextFrame();
+      const dataUrl = await requestTabCapture();
+      if (!dataUrl) {
+        toast("Screenshot capture failed", 2200);
+        return;
+      }
+      const blob = await cropCaptureBlob(dataUrl);
+      let copied = false;
+      try {
+        if (
+          navigator.clipboard &&
+          typeof navigator.clipboard.write === "function" &&
+          typeof ClipboardItem !== "undefined"
+        ) {
+          await navigator.clipboard.write([new ClipboardItem({ "image/png": blob })]);
+          copied = true;
+        }
+      } catch {
+        copied = false;
+      }
+      if (!copied) downloadBlob(blob, "copydom-capture.png");
+      toast(
+        copied ? "Screenshot copied to clipboard" : "Screenshot downloaded (copydom-capture.png)",
+        2200
+      );
+    } catch {
+      toast("Screenshot capture failed", 2200);
+    } finally {
+      host.style.opacity = previousOpacity || "";
+      state.capturing = false;
+    }
+  }
+
+  // ---------------------------------------------------------------------------
+  // Runtime errors (captured by probe-main.js in the page MAIN world)
+  // ---------------------------------------------------------------------------
+
+  function fetchRuntimeErrors() {
+    return new Promise((resolve) => {
+      let settled = false;
+      const timer = window.setTimeout(() => finish([]), 220);
+
+      function onResult(event) {
+        let data;
+        try {
+          data = typeof event.detail === "string" ? JSON.parse(event.detail) : event.detail;
+        } catch {
+          return;
+        }
+        const errors = data && Array.isArray(data.errors) ? data.errors : [];
+        finish(errors);
+      }
+
+      function finish(errors) {
+        if (settled) return;
+        settled = true;
+        window.clearTimeout(timer);
+        document.removeEventListener(ERRORS_RESULT_EVENT, onResult);
+        resolve(errors);
+      }
+
+      document.addEventListener(ERRORS_RESULT_EVENT, onResult);
+      try {
+        document.dispatchEvent(new CustomEvent(GET_ERRORS_EVENT));
+      } catch {
+        finish([]);
+      }
+    });
+  }
+
+  function clearRuntimeErrors() {
+    try {
+      document.dispatchEvent(new CustomEvent(CLEAR_ERRORS_EVENT));
+    } catch {
+      // ignore
+    }
+  }
+
+  // ---------------------------------------------------------------------------
   // Markdown export / clear
   // ---------------------------------------------------------------------------
 
-  function buildMarkdown(annotations) {
+  function buildMarkdown(annotations, runtimeErrors) {
     const lines = [];
     lines.push(`## Page Feedback: ${document.title || location.pathname}`);
     lines.push("");
@@ -1429,6 +1675,19 @@
       }
       lines.push("");
     }
+    if (Array.isArray(runtimeErrors) && runtimeErrors.length) {
+      lines.push("## Recent Console / Runtime Errors");
+      lines.push("");
+      for (const error of runtimeErrors) {
+        if (!error) continue;
+        const type = String(error.type || "error").replace(/`/g, "'");
+        const message = String(error.message || "").replace(/`/g, "'").replace(/\s+/g, " ").trim().slice(0, 300);
+        if (!message) continue;
+        const timestamp = error.timestamp ? ` (${error.timestamp})` : "";
+        lines.push(`- **${type}**${timestamp}: \`${message}\``);
+      }
+      lines.push("");
+    }
     lines.push("---");
     lines.push("");
     return lines.join("\n");
@@ -1439,7 +1698,8 @@
       toast("No annotations to copy", 1600);
       return;
     }
-    const copied = await copyText(buildMarkdown(state.annotations));
+    const runtimeErrors = await fetchRuntimeErrors();
+    const copied = await copyText(buildMarkdown(state.annotations, runtimeErrors));
     const count = state.annotations.length;
     if (copied) flashCopySuccess();
     toast(
@@ -1456,6 +1716,7 @@
     closePopover();
     cancelDrag();
     hideHighlight();
+    clearRuntimeErrors();
     persist();
     renderMarkers();
     updateToolbar();
@@ -1590,6 +1851,8 @@
         state.markersHidden = !state.markersHidden;
         renderMarkers();
         updateToolbar();
+      } else if (action === "capture") {
+        captureScreenshot();
       } else if (action === "copy") {
         copyAllFeedback();
       } else if (action === "clear") {
