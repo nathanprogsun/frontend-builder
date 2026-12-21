@@ -1,0 +1,46 @@
+{
+  "name": "frontend-builder",
+  "version": "0.1.0-alpha.1",
+  "description": "Headless v0 workflow for coding agents: Next.js + shadcn/ui scaffolding, design-token extraction from real websites, and zero-server zero-drift visual feedback via a bundled Chrome extension.",
+  "type": "module",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/nathanprogsun/frontend-builder.git"
+  },
+  "homepage": "https://github.com/nathanprogsun/frontend-builder#readme",
+  "bugs": {
+    "url": "https://github.com/nathanprogsun/frontend-builder/issues"
+  },
+  "bin": {
+    "frontend-builder": "./bin/cli.mjs"
+  },
+  "files": [
+    "bin/",
+    "skill/",
+    "extractor/",
+    "templates/",
+    "extends/",
+    "README.md",
+    "LICENSE"
+  ],
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "test": "node --test test/*.test.mjs"
+  },
+  "keywords": [
+    "agent-skill",
+    "ai",
+    "chrome-extension",
+    "claude-code",
+    "codex",
+    "cursor",
+    "frontend",
+    "nextjs",
+    "shadcn",
+    "tailwindcss",
+    "v0"
+  ]
+}

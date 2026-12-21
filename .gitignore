@@ -1,0 +1,19 @@
+# Dependencies
+node_modules/
+
+# Build output
+.next/
+out/
+dist/
+
+# Pack artifacts
+*.tgz
+
+# Local tooling output
+.frontend-builder/
+.DS_Store
+*.log
+
+# Environment
+.env
+.env.*

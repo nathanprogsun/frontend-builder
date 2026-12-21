@@ -1,0 +1,188 @@
+# CopyDom Overlay — Chrome Extension (Manifest V3)
+
+A **zero-server, zero-intrusion** visual feedback overlay for *any* web page. It is
+the browser-side companion to the `frontend-builder` skill and needs **no changes
+to the target project** (no npm package, no layout edits, no build step) and **no
+background server, MCP bridge, or network connection**. Feedback lives in the
+browser and is copied as clean structured Markdown ready to paste into Claude
+Code, Codex, Cursor, or Antigravity.
+
+Click the extension icon on any `http(s)://` tab to toggle the overlay:
+
+- **Edit** — hover-highlight elements and click to select one
+- **Pause animations** — freeze CSS animations / transitions while inspecting
+- **Area** — drag a rectangle to annotate multiple elements at once
+- **Hide markers** — show/hide the numbered annotation badges (1, 2, …)
+- **Copy Markdown** — copy all annotations as structured Markdown for your agent
+- **Clear all** — remove all annotations for the current page
+- **Close** — deactivate the overlay until the icon is clicked again
+- A floating **A pill** (bottom-right) collapses/expands the toolbar while active
+
+Selecting an element (or dragging an area) opens a comment popover anchored next
+to the target. Adding a comment stores it locally, drops a numbered marker on the
+element, and copies that annotation's Markdown to your clipboard right away.
+**Copy Markdown** copies every annotation on the page. Nothing is sent over the
+network.
+
+---
+
+## Install (load unpacked)
+
+1. Get the extension folder: run `npx github:nathanprogsun/frontend-builder setup`
+   to print the local `extends/` path, download it from
+   [GitHub Releases](https://github.com/nathanprogsun/frontend-builder/releases),
+   or use the `extends/` folder from a repository checkout.
+2. Open `chrome://extensions`.
+3. Enable **Developer mode** (top-right toggle).
+4. Click **Load unpacked**.
+5. Select that `extends/` folder (the one containing `manifest.json`).
+6. Pin the **CopyDom Overlay — frontend-builder** icon from the extensions menu.
+
+Chrome loads it with no warnings: all icons (`icons/icon16.png`, `icon32.png`,
+`icon48.png`, `icon128.png`) and the MV3 manifest are included.
+
+> Requires Chrome 111+ (for `chrome.scripting.executeScript({ world: "MAIN" })`).
+
+---
+
+## Use it
+
+1. Open any page (a local Next.js/Vite dev server, a preview deployment, or any
+   `https://` site).
+2. Click the extension icon — the toolbar appears (bottom-center) and shows
+   `Local` mode with the current annotation count.
+3. Hover an element and click it, or enable **Area** and drag a box.
+4. Type what should change in **What should change?** and click **Add** (or press
+   `⌘/Ctrl + Enter`). A numbered marker appears over the element and the
+   annotation's Markdown is copied to your clipboard.
+5. Paste the Markdown into Claude Code, Codex, Cursor, or Antigravity. The skill
+   uses the React/Vue component stack, CSS selector, and computed styles to
+   pinpoint the source component directly.
+6. Add more annotations if needed, then click **Copy Markdown** to copy all of
+   them at once. When the agent is done, use **Clear all** to remove the markers.
+
+### Markdown output
+
+**Copy Markdown** produces clean, agent-friendly Markdown:
+
+```markdown
+## Page Feedback: My App
+
+**URL:** http://localhost:3000/
+**Viewport:** 1440×900
+
+### 1. Make this CTA larger
+
+- **Element:** `button.primary "Get started"`
+- **CSS Selector:** `html > body > main > section.hero > button.primary`
+- **Element Path:** `main > section > button.primary`
+- **React Components:** `<HomePage> <Hero> <CTA>`
+- **Source:** `components/cta.tsx:18`
+- **Computed Styles:**
+  - `display`: `inline-flex`
+  - `fontSize`: `14px`
+  - `padding`: `10px 18px`
+- **Nearby Text:** Get started
+- **Bounding Box:** `{"x":120,"y":420,"width":160,"height":44}`
+
+---
+```
+
+Area annotations include `- **Type:** Area selection` and a `Matching Elements`
+list instead of a single selector.
+
+### Host-native alternative
+
+You can collect the same visual feedback with a host-native picker such as
+**Antigravity's `@Quote`** (locator + styles). The extension exists for any URL
+and for cases where you must not touch the project source.
+
+---
+
+## How it works
+
+```text
+extends/
+├── manifest.json      # MV3: activeTab, scripting, storage only (no host permissions)
+├── background.js      # Action click -> inject scripts or toggle; no network
+├── probe-main.js      # Runs in page MAIN world: React Fiber + Vue component stack probe
+├── content-ui.js      # Runs in ISOLATED world: all UI inside a Shadow DOM root
+├── icons/             # PNG icons (16 / 32 / 48 / 128)
+└── README.md
+```
+
+**Injection flow (on extension icon click):**
+
+1. `background.js` first sends `{ type: "COPYDOM_TOGGLE" }` to the active tab.
+2. If no content script is listening yet, it injects:
+   - `probe-main.js` with `world: "MAIN"` (so it can read React/Vue internals), then
+   - `content-ui.js` with `world: "ISOLATED"`,
+   and sends the toggle again to activate the overlay.
+3. Later clicks only send the toggle message — the overlay deactivates/reactivates
+   without re-injecting.
+
+**Component probing:** `content-ui.js` temporarily sets
+`data-copydom-probe="<token>"` on the selected element and dispatches a
+`CustomEvent("copydom-extension:probe-request")` on `document`. `probe-main.js`
+(MAIN world) finds the element, walks React Fiber (`__reactFiber$…`,
+`__reactContainer$…`) and Vue instances (`__vueParentComponent` / `__vue__`), then
+replies with `CustomEvent("copydom-extension:probe-response")` containing:
+
+- `reactComponents` — e.g. `<ChatApp> <Sidebar> <SidebarContent>`
+- `vueComponent` / `vueComponents` — e.g. `App > Sidebar`
+- `sourceFile` — e.g. `src/components/Sidebar.tsx:42` when dev source info is available
+
+The temporary attribute is removed immediately after the probe.
+
+**Shadow DOM isolation:** the entire toolbar, highlight box, markers, popover,
+toast and pill live inside `#copydom-extension-root`'s shadow root with
+`:host { all: initial; }`, so page CSS cannot leak in and overlay CSS cannot leak
+out. Nothing is added to the page until the icon is clicked. The only optional page
+mutation is a single `<style id="copydom-extension-pause-style">` while
+**Pause animations** is on — it is removed when toggled off or when the overlay
+closes.
+
+**Pure local mode:** `content-ui.js` never calls `fetch` or contacts a server.
+Annotations are persisted per URL in `chrome.storage.local` under
+`copydom-ext:v1:<origin><pathname><search>`, so markers survive reloads on the
+same page. Copying uses the Clipboard API (with a legacy `execCommand` fallback),
+so strict page CSP / CORS rules never block feedback export.
+
+---
+
+## Permissions
+
+| Permission | Why |
+| --- | --- |
+| `activeTab` | Inject the overlay only when you click the extension icon |
+| `scripting` | `executeScript` for `probe-main.js` (MAIN) and `content-ui.js` (ISOLATED) |
+| `storage` | Persist annotations per page in the browser |
+
+The extension declares **no** `host_permissions`, no `content_scripts`, no
+`web_accessible_resources`, and no popup — nothing runs on a page until you click
+the icon, and no host or network access is requested. Restricted pages
+(`chrome://`, `chrome-extension://`, `about:`, Chrome Web Store) cannot be
+scripted by Chrome.
+
+---
+
+## Troubleshooting
+
+- **Clicking the icon does nothing** — the active tab must be a regular `http://`
+  or `https://` page (not `chrome://extensions`, the New Tab page, or the Chrome
+  Web Store).
+- **No React/Vue component stack** — production builds strip dev source info;
+  `reactComponents` still resolves when fiber names exist, and `sourceFile` is
+  often `null` in Next.js production builds. Use `elementPath`, `nearbyText`, and
+  `cssClasses` as hints.
+- **Reloaded the extension while a tab was open** — reload the tab, then click the
+  icon again so the new content script is injected.
+- **Copy fails** — click anywhere on the page first (clipboard writes need user
+  activation) and use **Copy Markdown**.
+- **Overlay not visible on an SPA route change** — annotations are stored per URL;
+  markers re-attach on reload.
+- **Extension path missing** — reinstall from
+  `github:nathanprogsun/frontend-builder`, download the extension from
+  [GitHub Releases](https://github.com/nathanprogsun/frontend-builder/releases),
+  or use the local `extends/` folder.
+  `npx github:nathanprogsun/frontend-builder doctor` prints the expected path.
