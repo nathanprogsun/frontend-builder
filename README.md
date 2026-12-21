@@ -13,6 +13,7 @@ npx github:nathanprogsun/frontend-builder install-skill    # 1. add the skill to
 npx github:nathanprogsun/frontend-builder create my-app    # 2. scaffold a clean Next.js + shadcn/ui project
 npx github:nathanprogsun/frontend-builder setup            # 3. print the Chrome extension path + load steps
 npx github:nathanprogsun/frontend-builder extract <url>    # 4. pull real colors, fonts, radii & screenshots
+npx github:nathanprogsun/frontend-builder verify [url]     # 5. audit runtime, layout & token fidelity
 ```
 
 These commands fetch `frontend-builder` directly from GitHub. If you prefer a
@@ -145,10 +146,12 @@ Writes (to `.frontend-builder/` by default):
   + `:root` shadcn/ui variables with WCAG contrast-picked foregrounds; apply it
   directly in `app/globals.css`
 - `.frontend-builder/DESIGN.md` — concise design-system brief for coding agents
-  (palette, typography + Google Font fallbacks, shape/spacing, motion, page
-  landmarks, do's & don'ts)
+  (palette, typography + Google Font fallbacks, shape/spacing, motion,
+  interactions, page landmarks, section breakdown, iconography, do's & don'ts)
 - `.frontend-builder/desktop.png` — 1440×900 first screen
 - `.frontend-builder/mobile.png` — 390×844 first screen
+- `.frontend-builder/sections/NN-*.png` — up to 8 per-section desktop
+  screenshots (header, main sections, footer), including below-the-fold sections
 
 If the host agent has a built-in browser that can inject scripts, the skill uses
 that first (no install needed). **Antigravity:** its built-in browser subagent
@@ -161,6 +164,32 @@ also the fallback for other hosts: if Playwright is missing it prints
 (`channel: "chrome"`) before any bundled Chromium. **Captcha / Cloudflare
 challenge pages abort immediately** with a message to open the URL in a visible
 browser — nothing attempts to bypass them.
+
+### 5. Verify your running app
+
+After building or editing a page, audit the running dev server (default
+`http://localhost:3000`):
+
+```bash
+npx github:nathanprogsun/frontend-builder verify
+npx github:nathanprogsun/frontend-builder verify http://localhost:3000 --tokens ./tokens/reference-tokens.json
+```
+
+`verify` inspects desktop `1440×900` and mobile `390×844` and prints a
+structured PASS / WARN / FAIL report:
+
+- **Runtime health** — `console.error` and uncaught `pageerror` counts + messages
+- **Layout health** — horizontal overflow (`scrollWidth > innerWidth` + `overflowPx`)
+  and broken images (`img.complete && img.naturalWidth === 0`)
+- **Design fidelity** — when `.frontend-builder/reference-tokens.json` (or
+  `--tokens <path>`) exists, compares `colors.canvas`, `colors.accent`,
+  `colors.textPrimary`, `typography.scale.h1.fontSize`, and WCAG contrast of
+  `textPrimary` on `canvas` (must be ≥ `3.0:1`)
+
+It exits non-zero on hard failures (HTTP ≥ 400, horizontal overflow, broken
+images, runtime errors) or failed fidelity checks. Playwright is used the same
+way as `extract` (local Chrome first, fail-fast with install guidance if
+missing).
 
 ## Supported hosts
 
@@ -192,7 +221,7 @@ sequenceDiagram
     Code-->>Browser: Next.js HMR updates the page
 ```
 
-The skill (`skill/SKILL.md`) runs in two phases with a zero-server setup note:
+The skill (`skill/SKILL.md`) runs in three phases with a zero-server setup note:
 
 - **0 → 1 build & replication.** Scaffolds with `npx github:nathanprogsun/frontend-builder create`,
   extracts tokens with the host browser or `npx github:nathanprogsun/frontend-builder extract <url>`,
@@ -206,6 +235,10 @@ The skill (`skill/SKILL.md`) runs in two phases with a zero-server setup note:
   React/Vue stack and CSS selector without blind repo-wide grep, applies the
   smallest diff per `references/edit-constraints.md`, and verifies with
   `npx tsc --noEmit`.
+- **Phase 3 — Verification Gate.** Runs
+  `npx github:nathanprogsun/frontend-builder verify [url]` against the running
+  app to check runtime errors, horizontal overflow, broken images, and
+  design-token fidelity against the reference tokens before reporting done.
 
 See `skill/references/nextjs-rules.md` and
 `skill/references/edit-constraints.md` for the full conventions.
@@ -238,6 +271,7 @@ in `chrome.storage.local`. Full details and troubleshooting are in
 | `frontend-builder setup` | Read-only guide: prints the `extends/` Chrome extension path + load steps and skill install command; never modifies project files | `--dir <path>` |
 | `frontend-builder install-skill` | Interactive host + scope selection; copies skill + extractor | `--host` (alias `--target`) `claude-code\|codex\|cursor\|antigravity\|all`, `--scope project\|global`, `--dir <path>`, `--force`, `--yes` |
 | `frontend-builder extract <url> [outputDir]` | Playwright fallback: extract tokens and desktop/mobile screenshots | `[outputDir]` or `--out <dir>` (default `.frontend-builder`), `--timeout <ms>` |
+| `frontend-builder verify [url]` | Audit a running app (default `http://localhost:3000`): runtime errors, horizontal overflow, broken images, and design-token fidelity at `1440×900` + `390×844` | `--tokens <path>` (default `.frontend-builder/reference-tokens.json`), `--timeout <ms>` |
 | `frontend-builder doctor` | Check Node, project (Next.js/Vite), host skill, Chrome extension directory (`extends/manifest.json`), Chrome, optional Playwright | `--dir <path>` |
 
 ## Token JSON schema (summary)
@@ -258,7 +292,12 @@ in `chrome.storage.local`. Full details and troubleshooting are in
   "shapeAndSpacing": { "radii": ["6px", "12px", "9999px"], "shadows": ["..."], "containerMaxWidth": "1200px", "sectionPaddingY": "80px" },
   "motion": { "topDurations": [{ "value": "0.2s", "count": 14 }], "topEasings": [{ "value": "ease", "count": 12 }] },
   "cssVariables": { "--primary": "#2563eb" },
-  "landmarks": [{ "tag": "header", "height": 64, "textPreview": "..." }, { "tag": "main", "sections": [] }]
+  "landmarks": [{ "tag": "header", "height": 64, "textPreview": "..." }, { "tag": "main", "sections": [] }],
+  "interactions": {
+    "stickyHeader": true, "stickyHeight": 64,
+    "tabsCount": 1, "accordionCount": 4, "modalTriggerCount": 2,
+    "rules": [{ "selector": ".btn:hover", "pseudo": ":hover", "properties": ["background-color", "transform"] }]
+  }
 }
 ```
 
@@ -277,7 +316,7 @@ frontend-builder/
 ├── README.md
 ├── skills.sh.json               # lets `npx skills add nathanprogsun/frontend-builder` find ./skill
 ├── bin/
-│   └── cli.mjs                  # create / setup / install-skill / extract / doctor
+│   └── cli.mjs                  # create / setup / install-skill / extract / verify / doctor
 ├── skill/
 │   ├── SKILL.md                 # 0→1 build + zero-drift visual edit workflow
 │   ├── references/
@@ -287,7 +326,8 @@ frontend-builder/
 ├── extractor/
 │   ├── token-extractor-core.js  # zero-dependency browser-side extractor
 │   ├── formatters.mjs           # deterministic shadcn-theme.css + DESIGN.md formatters
-│   └── playwright-runner.mjs    # optional fallback (local Chrome first)
+│   ├── playwright-runner.mjs    # optional fallback (local Chrome first)
+│   └── verify-runner.mjs        # `verify` audit: runtime, layout, design fidelity
 ├── extends/                     # zero-server MV3 Chrome extension (load unpacked)
 │   ├── manifest.json
 │   ├── background.js
@@ -314,7 +354,7 @@ frontend-builder/
 - **No React/Vue component stack** — production builds strip dev source info;
   `sourceFile` is often `null` in Next.js production builds. Use the CSS
   selector, nearby text, and computed styles as hints.
-- **`extract` says Playwright is missing** — `npm install -D playwright` (it
+- **`extract` or `verify` says Playwright is missing** — `npm install -D playwright` (it
   reuses your installed Google Chrome; no Chromium download needed). Or use the
   host agent's built-in browser.
 - **Cloudflare / captcha during `extract`** — intentionally not bypassed. Open

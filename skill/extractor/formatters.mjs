@@ -280,6 +280,77 @@ function escapeCell(value) {
   return String(value == null ? "" : value).replace(/\|/g, "\\|").replace(/\n/g, " ");
 }
 
+function resolveSectionScreenshot(tokens, section, kind, order) {
+  if (section && typeof section === "object") {
+    const direct = section.screenshot || section.screenshotPath || section.image;
+    if (direct) return String(direct);
+  }
+  const list = tokens && Array.isArray(tokens.sectionScreenshots) ? tokens.sectionScreenshots : [];
+  for (const entry of list) {
+    if (!entry || typeof entry !== "object") continue;
+    if (entry.index === order) return String(entry.path || entry.file || entry.screenshot || "");
+    if (
+      kind &&
+      entry.kind === kind &&
+      section &&
+      entry.sectionIndex != null &&
+      entry.sectionIndex === section.index
+    ) {
+      return String(entry.path || entry.file || entry.screenshot || "");
+    }
+  }
+  return "";
+}
+
+function collectSectionBreakdownRows(landmarks) {
+  const rows = [];
+  for (const landmark of landmarks) {
+    if (!landmark || typeof landmark !== "object") continue;
+    const tag = landmark.tag || "section";
+    if (tag === "main") {
+      const sections = Array.isArray(landmark.sections) ? landmark.sections : [];
+      for (const section of sections) {
+        if (!section || typeof section !== "object") continue;
+        rows.push({ kind: section.tag || "section", section, order: rows.length + 1 });
+      }
+      continue;
+    }
+    if (
+      tag === "header" ||
+      tag === "footer" ||
+      landmark.heading ||
+      landmark.display ||
+      landmark.height != null ||
+      landmark.y != null
+    ) {
+      rows.push({ kind: tag, section: landmark, order: rows.length + 1 });
+    }
+  }
+  return rows;
+}
+
+function formatBreakdownLayout(section) {
+  const displayRaw = section && section.display ? String(section.display).trim() : "";
+  let display = displayRaw || "—";
+  if (displayRaw && section.flexDirection) display = `${displayRaw} (${section.flexDirection})`;
+  const cols =
+    section && Number(section.gridColumns) > 0 ? `${section.gridColumns} cols` : "—";
+  const gap = section && section.gap ? String(section.gap) : "—";
+  return `${display} / ${cols} / ${gap}`;
+}
+
+function formatBreakdownSize(section) {
+  const height = section && section.height != null ? `${section.height}px` : "—";
+  const hasPadding =
+    section && (section.paddingTop != null || section.paddingBottom != null);
+  const padding = hasPadding
+    ? `${section.paddingTop != null ? `${section.paddingTop}px` : "—"} ${
+        section.paddingBottom != null ? `${section.paddingBottom}px` : "—"
+      }`
+    : "—";
+  return `${height} / ${padding}`;
+}
+
 function formatContrastPair(foreground, background, label) {
   const ratio = contrastRatio(foreground, background);
   const aa = ratio >= 4.5;
@@ -447,6 +518,49 @@ export function generateDesignMd(tokens) {
     lines.push("");
   }
 
+  lines.push("## Interactions");
+  lines.push("");
+  const interactions =
+    safeTokens.interactions && typeof safeTokens.interactions === "object"
+      ? safeTokens.interactions
+      : null;
+  if (!interactions) {
+    lines.push("- No interaction patterns were captured for this reference page.");
+    lines.push("");
+  } else {
+    const sticky = Boolean(interactions.stickyHeader);
+    const stickyHeight =
+      interactions.stickyHeight != null ? ` (${interactions.stickyHeight}px)` : "";
+    lines.push(`- **Sticky / fixed header:** ${sticky ? `yes${stickyHeight}` : "no"}`);
+    const tabsCount = Number(interactions.tabsCount) || 0;
+    const accordionCount = Number(interactions.accordionCount) || 0;
+    const modalTriggerCount = Number(interactions.modalTriggerCount) || 0;
+    lines.push(`- **Tabs (\`[role="tablist"]\`):** ${tabsCount}`);
+    lines.push(`- **Accordions / expandable (\`details\`, \`[aria-expanded]\`):** ${accordionCount}`);
+    lines.push(
+      `- **Modal triggers (\`[aria-haspopup="dialog"]\`, \`[data-state]\`):** ${modalTriggerCount}`
+    );
+    const rules = Array.isArray(interactions.rules) ? interactions.rules : [];
+    if (rules.length) {
+      lines.push(`- **Observed \`:hover\` / \`:focus-visible\` behaviors:** ${rules.length}`);
+      for (const rule of rules.slice(0, 8)) {
+        if (!rule || typeof rule !== "object") continue;
+        const selector = rule.selector ? `\`${escapeCell(rule.selector)}\`` : "`?`";
+        const pseudo = rule.pseudo || ":hover";
+        const properties =
+          Array.isArray(rule.properties) && rule.properties.length
+            ? rule.properties.map((property) => `\`${escapeCell(property)}\``).join(", ")
+            : "—";
+        lines.push(`  - ${selector} ${pseudo} → ${properties}`);
+      }
+    } else {
+      lines.push(
+        "- **Observed `:hover` / `:focus-visible` behaviors:** none detected in same-origin stylesheets"
+      );
+    }
+    lines.push("");
+  }
+
   lines.push("## Page Landmarks");
   lines.push("");
   if (landmarks.length) {
@@ -471,6 +585,81 @@ export function generateDesignMd(tokens) {
     lines.push("- No landmarks detected.");
   }
   lines.push("");
+
+  lines.push("## Section Breakdown");
+  lines.push("");
+  const breakdownRows = collectSectionBreakdownRows(landmarks);
+  if (breakdownRows.length) {
+    lines.push("| # | Tag / Heading | Layout (display / cols / gap) | Size (height / padding) | Screenshot |");
+    lines.push("| --- | --- | --- | --- | --- |");
+    for (const row of breakdownRows) {
+      const section = row.section;
+      const heading = section.heading ? ` — "${escapeCell(section.heading)}"` : "";
+      const tagCell = `\`${escapeCell(row.kind)}\`${heading}`;
+      const layoutCell = escapeCell(formatBreakdownLayout(section));
+      const sizeCell = escapeCell(formatBreakdownSize(section));
+      const screenshot = resolveSectionScreenshot(safeTokens, section, row.kind, row.order);
+      const screenshotCell = screenshot ? `\`${escapeCell(screenshot)}\`` : "—";
+      lines.push(
+        `| ${row.order} | ${tagCell} | ${layoutCell} | ${sizeCell} | ${screenshotCell} |`
+      );
+    }
+    lines.push("");
+    lines.push(
+      "Build one focused component per row (<150 lines each), using the screenshot as the visual reference, then assemble them in `app/page.tsx`."
+    );
+    lines.push("");
+  } else {
+    lines.push("No sections detected.");
+    lines.push("");
+  }
+
+  lines.push("## Iconography & SVG Style");
+  lines.push("");
+  const svgSummary =
+    safeTokens.svgSummary && typeof safeTokens.svgSummary === "object"
+      ? safeTokens.svgSummary
+      : null;
+  const svgSamples =
+    svgSummary && Array.isArray(svgSummary.smallSvgs) ? svgSummary.smallSvgs : [];
+  const hasSvgSummary =
+    svgSummary &&
+    ((Number(svgSummary.count) || 0) > 0 ||
+      svgSamples.length > 0 ||
+      (svgSummary.style && svgSummary.style !== "none"));
+  if (hasSvgSummary) {
+    const svgSizes = Array.isArray(svgSummary.sizes) ? svgSummary.sizes.filter(Boolean) : [];
+    lines.push(`- **Dominant style:** ${svgSummary.style || "none"}`);
+    lines.push(
+      `- **Common sizes:** ${
+        svgSizes.length ? svgSizes.map((size) => `\`${size}\``).join(", ") : "not detected"
+      }`
+    );
+    lines.push(
+      `- **Common stroke width:** ${
+        svgSummary.strokeWidth ? `\`${svgSummary.strokeWidth}\`` : "not detected"
+      }`
+    );
+    lines.push(`- **Small captured SVGs:** ${svgSamples.length}`);
+    for (const sample of svgSamples.slice(0, 5)) {
+      if (!sample || typeof sample !== "object") continue;
+      const viewBox = sample.viewBox ? `\`${escapeCell(sample.viewBox)}\`` : "no viewBox";
+      const width = sample.width != null ? sample.width : "?";
+      const height = sample.height != null ? sample.height : "?";
+      const paths = sample.pathCount != null ? sample.pathCount : 0;
+      lines.push(`  - ${viewBox} — ${width}×${height}, ${paths} path${paths === 1 ? "" : "s"}`);
+    }
+    lines.push("");
+    lines.push(
+      "Match icon style, size, and stroke weight with `lucide-react` (or the captured SVG snippets) instead of inventing mixed icon sets."
+    );
+    lines.push("");
+  } else {
+    lines.push(
+      "No inline SVG icons or graphics were detected. Use `lucide-react` icons sized to the typography scale."
+    );
+    lines.push("");
+  }
 
   lines.push("## Do's & Don'ts");
   lines.push("");

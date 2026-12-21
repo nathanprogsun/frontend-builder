@@ -332,8 +332,8 @@ test("token-extractor-core.js extracts non-zero motion durations and easings", a
 
 test("extends/manifest.json declares version_name, _execute_action shortcut, and minimal permissions", () => {
   const manifest = JSON.parse(read("extends/manifest.json"));
-  assert.equal(manifest.version, "0.1.0.3", "Chrome requires dot-separated integers");
-  assert.equal(manifest.version_name, "0.1.0-alpha.3");
+  assert.equal(manifest.version, "0.2.0.1", "Chrome requires dot-separated integers");
+  assert.equal(manifest.version_name, "0.2.0-alpha.1");
   assert.deepEqual(
     [...manifest.permissions].sort(),
     ["activeTab", "scripting", "storage"],

@@ -2,8 +2,8 @@
   "manifest_version": 3,
   "name": "CopyDom — frontend-builder",
   "short_name": "CopyDom",
-  "version": "0.1.0.3",
-  "version_name": "0.1.0-alpha.3",
+  "version": "0.2.0.1",
+  "version_name": "0.2.0-alpha.1",
   "description": "Zero-intrusion visual feedback overlay for any web page. Click an element, copy its DOM & React/Vue component stack as Markdown, and paste into your coding agent.",
   "permissions": [
     "activeTab",

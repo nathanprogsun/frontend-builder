@@ -8,7 +8,7 @@
  *   2. Call extractDesignTokens()
  *
  * The function returns a JSON-serializable object:
- *   { meta, colors, typography, shapeAndSpacing, motion, cssVariables, landmarks }
+ *   { meta, colors, typography, shapeAndSpacing, motion, cssVariables, landmarks, svgSummary, interactions }
  *
  * Constraints honored:
  *   - Colors are normalized to lowercase hex; transparent colors are ignored.
@@ -612,6 +612,72 @@
    * Landmarks
    * ------------------------------------------------------------------ */
 
+  var MAX_LANDMARK_SECTIONS = 8;
+  var MIN_SECTION_HEIGHT = 80;
+
+  function findHeadingText(element) {
+    var headingEl = null;
+    try {
+      headingEl = element.querySelector("h1, h2, h3, h4, h5, h6, [role='heading']");
+    } catch (error) {
+      headingEl = null;
+    }
+    return headingEl ? elementTextPreview(headingEl, 80) : "";
+  }
+
+  function landmarkLayoutFields(win, element, index, tag, fallbackHeading) {
+    var rect = element.getBoundingClientRect();
+    var style = null;
+    try {
+      style = win.getComputedStyle(element);
+    } catch (error) {
+      style = null;
+    }
+    style = style || {};
+    var display = normalizeValue(style.display || "");
+    var gridColumns = 0;
+    if (display.indexOf("grid") !== -1) {
+      var template = normalizeValue(style.gridTemplateColumns || "");
+      if (template && template !== "none") {
+        gridColumns = template.split(/\s+/).filter(function (part) {
+          return part && part !== "none";
+        }).length;
+      }
+    }
+    var flexDirection = display.indexOf("flex") !== -1 ? normalizeValue(style.flexDirection || "") : "";
+    var gap = normalizeValue(style.gap || style.gridGap || style.columnGap || "");
+    if (gap === "normal") gap = "";
+    var maxWidth = normalizeValue(style.maxWidth || "");
+    if (maxWidth === "none") maxWidth = "";
+    var paddingTop = parseLengthNumber(normalizeValue(style.paddingTop || ""));
+    var paddingBottom = parseLengthNumber(normalizeValue(style.paddingBottom || ""));
+    var scrollY = 0;
+    try {
+      scrollY = Number(win.scrollY || win.pageYOffset || 0) || 0;
+    } catch (error) {
+      scrollY = 0;
+    }
+    var textPreview = elementTextPreview(element, MAX_TEXT_PREVIEW);
+    var heading = findHeadingText(element);
+    if (!heading && fallbackHeading) heading = textPreview;
+    return {
+      index: index,
+      tag: tag,
+      id: element.id ? String(element.id) : "",
+      heading: heading,
+      y: round(rect.top + scrollY),
+      height: round(rect.height),
+      display: display,
+      gridColumns: gridColumns,
+      flexDirection: flexDirection,
+      gap: gap,
+      maxWidth: maxWidth,
+      paddingTop: paddingTop === null ? 0 : round(paddingTop),
+      paddingBottom: paddingBottom === null ? 0 : round(paddingBottom),
+      textPreview: textPreview,
+    };
+  }
+
   function findLandmarkSections(win, doc, mainElement) {
     var sections = [];
     var candidates = [];
@@ -642,22 +708,12 @@
     }
     for (var i = 0; i < candidates.length; i++) {
       var el = candidates[i];
-      if (sections.length >= 12) break;
+      if (sections.length >= MAX_LANDMARK_SECTIONS) break;
       if (!isRendered(win, el)) continue;
       var rect = el.getBoundingClientRect();
-      var headingEl = null;
-      try {
-        headingEl = el.querySelector("h1, h2, h3, h4, h5, h6, [role='heading']");
-      } catch (error) {
-        headingEl = null;
-      }
-      var heading = headingEl ? elementTextPreview(headingEl, 80) : "";
-      if (!heading) heading = elementTextPreview(el, 80);
-      sections.push({
-        index: sections.length,
-        height: round(rect.height),
-        heading: heading,
-      });
+      if (rect.height < MIN_SECTION_HEIGHT) continue;
+      var tag = el.tagName ? String(el.tagName).toLowerCase() : "section";
+      sections.push(landmarkLayoutFields(win, el, sections.length, tag, true));
     }
     return sections;
   }
@@ -666,28 +722,472 @@
     var landmarks = [];
     var header = firstRendered(win, doc, "header, [role='banner']");
     if (header) {
-      landmarks.push({
-        tag: "header",
-        height: round(header.getBoundingClientRect().height),
-        textPreview: elementTextPreview(header, MAX_TEXT_PREVIEW),
-      });
+      landmarks.push(landmarkLayoutFields(win, header, landmarks.length, "header", true));
     }
     var main = firstRendered(win, doc, "main, [role='main']");
     if (main || doc.body) {
-      landmarks.push({
-        tag: "main",
-        sections: findLandmarkSections(win, doc, main),
-      });
+      var mainLandmark = main
+        ? landmarkLayoutFields(win, main, landmarks.length, "main", false)
+        : {
+            index: landmarks.length,
+            tag: "main",
+            id: "",
+            heading: "",
+            y: 0,
+            height: 0,
+            display: "",
+            gridColumns: 0,
+            flexDirection: "",
+            gap: "",
+            maxWidth: "",
+            paddingTop: 0,
+            paddingBottom: 0,
+            textPreview: "",
+          };
+      mainLandmark.tag = "main";
+      mainLandmark.sections = findLandmarkSections(win, doc, main);
+      landmarks.push(mainLandmark);
     }
     var footer = firstRendered(win, doc, "footer, [role='contentinfo']");
     if (footer) {
-      landmarks.push({
-        tag: "footer",
-        height: round(footer.getBoundingClientRect().height),
-        textPreview: elementTextPreview(footer, MAX_TEXT_PREVIEW),
-      });
+      landmarks.push(landmarkLayoutFields(win, footer, landmarks.length, "footer", true));
     }
     return landmarks;
+  }
+
+  /* ------------------------------------------------------------------ *
+   * SVG summary (bounded: never stores large illustrations)
+   * ------------------------------------------------------------------ */
+
+  var SVG_MAX_INSPECT = 30;
+  var SVG_MAX_SNIPPET = 2048;
+  var SVG_MAX_SMALL_DIMENSION = 200;
+  var SVG_MAX_SMALL_COUNT = 5;
+  var SVG_MAX_SHAPES_PER_SVG = 60;
+
+  function svgAttr(element, name) {
+    if (!element || typeof element.getAttribute !== "function") return null;
+    try {
+      var value = element.getAttribute(name);
+      return value === undefined ? null : value;
+    } catch (error) {
+      return null;
+    }
+  }
+
+  function isPaintedValue(value) {
+    if (value === null || value === undefined) return false;
+    var text = String(value).trim().toLowerCase();
+    if (!text) return false;
+    if (
+      text === "none" ||
+      text === "transparent" ||
+      text === "inherit" ||
+      text === "initial" ||
+      text === "unset" ||
+      text === "context-fill" ||
+      text === "context-stroke"
+    ) {
+      return false;
+    }
+    if (/^rgba?\([^)]*,\s*0(?:\.0+)?\s*\)$/.test(text)) return false;
+    if (/^hsla?\([^)]*,\s*0(?:\.0+)?\s*\)$/.test(text)) return false;
+    return true;
+  }
+
+  function normalizeStrokeWidth(value) {
+    if (value === null || value === undefined) return "";
+    var text = String(value).trim().toLowerCase();
+    if (!text || text === "none" || text === "normal") return "";
+    var number = parseFloat(text);
+    if (!isFinite(number) || number <= 0) return "";
+    return Number.isInteger(number) ? number + "px" : String(parseFloat(number.toFixed(2))) + "px";
+  }
+
+  function inspectSvgElement(win, svg) {
+    var shapes = [];
+    try {
+      shapes = Array.prototype.slice.call(
+        svg.querySelectorAll("path, line, polyline, polygon, circle, rect, ellipse")
+      );
+    } catch (error) {
+      shapes = [];
+    }
+    if (!shapes.length) shapes = [svg];
+    if (shapes.length > SVG_MAX_SHAPES_PER_SVG) shapes = shapes.slice(0, SVG_MAX_SHAPES_PER_SVG);
+
+    var rootFill = svgAttr(svg, "fill");
+    var rootStroke = svgAttr(svg, "stroke");
+    var rootStrokeWidth = svgAttr(svg, "stroke-width");
+    var anyStroke = false;
+    var anyFill = false;
+    var strokeWidthCounts = new Map();
+
+    for (var i = 0; i < shapes.length; i++) {
+      var shape = shapes[i];
+      var fillAttr = svgAttr(shape, "fill");
+      var strokeAttr = svgAttr(shape, "stroke");
+      var fill = fillAttr !== null ? fillAttr : rootFill;
+      var stroke = strokeAttr !== null ? strokeAttr : rootStroke;
+      var shapeStyle = null;
+      try {
+        shapeStyle = win.getComputedStyle(shape);
+      } catch (error) {
+        shapeStyle = null;
+      }
+      if (fill === null && shapeStyle) fill = shapeStyle.fill;
+      if (stroke === null && shapeStyle) stroke = shapeStyle.stroke;
+      var hasStroke = isPaintedValue(stroke);
+      var hasFill = isPaintedValue(fill);
+      if (hasStroke) {
+        anyStroke = true;
+        var widthAttr = svgAttr(shape, "stroke-width");
+        if (widthAttr === null) widthAttr = rootStrokeWidth;
+        var widthValue = widthAttr;
+        if (widthValue === null && shapeStyle) widthValue = shapeStyle.strokeWidth;
+        var normalizedWidth = normalizeStrokeWidth(widthValue);
+        if (normalizedWidth) {
+          strokeWidthCounts.set(normalizedWidth, (strokeWidthCounts.get(normalizedWidth) || 0) + 1);
+        }
+      }
+      if (hasFill) anyFill = true;
+    }
+
+    if (rootStrokeWidth !== null && isPaintedValue(rootStroke)) {
+      var rootNormalizedWidth = normalizeStrokeWidth(rootStrokeWidth);
+      if (rootNormalizedWidth) {
+        strokeWidthCounts.set(rootNormalizedWidth, (strokeWidthCounts.get(rootNormalizedWidth) || 0) + 1);
+      }
+    }
+
+    var style = "unknown";
+    if (anyStroke && anyFill) style = "mixed";
+    else if (anyStroke) style = "stroke";
+    else if (anyFill) style = "filled";
+
+    var topStrokeWidth = "";
+    var bestWidthCount = 0;
+    strokeWidthCounts.forEach(function (count, key) {
+      if (count > bestWidthCount) {
+        bestWidthCount = count;
+        topStrokeWidth = key;
+      }
+    });
+
+    return { style: style, strokeWidth: topStrokeWidth };
+  }
+
+  function topCountKeys(counts, limit) {
+    return Array.from(counts.entries())
+      .sort(function (a, b) {
+        return b[1] - a[1] || String(a[0]).localeCompare(String(b[0]));
+      })
+      .slice(0, limit)
+      .map(function (entry) {
+        return entry[0];
+      });
+  }
+
+  function collectSvgSummary(win, doc) {
+    var summary = {
+      count: 0,
+      style: "none",
+      sizes: [],
+      strokeWidth: "",
+      strokeWidths: [],
+      smallSvgs: [],
+      smallSvgCount: 0,
+    };
+    var svgs;
+    try {
+      svgs = doc.querySelectorAll("svg");
+    } catch (error) {
+      svgs = [];
+    }
+    if (!svgs || !svgs.length) return summary;
+
+    var styleCounts = { stroke: 0, filled: 0, mixed: 0 };
+    var sizeCounts = new Map();
+    var strokeWidthCounts = new Map();
+    var smallSvgs = [];
+    var seenSnippets = {};
+    var inspected = 0;
+
+    for (var i = 0; i < svgs.length && inspected < SVG_MAX_INSPECT; i++) {
+      var svg = svgs[i];
+      if (!svg || typeof svg.getBoundingClientRect !== "function") continue;
+      var rect = svg.getBoundingClientRect();
+      if (!(rect.width > 0 && rect.height > 0)) continue;
+      var svgStyle = null;
+      try {
+        svgStyle = win.getComputedStyle(svg);
+      } catch (error) {
+        svgStyle = null;
+      }
+      if (svgStyle) {
+        if (
+          svgStyle.display === "none" ||
+          svgStyle.visibility === "hidden" ||
+          svgStyle.visibility === "collapse" ||
+          parseFloat(svgStyle.opacity) === 0
+        ) {
+          continue;
+        }
+      }
+      inspected++;
+
+      var info = inspectSvgElement(win, svg);
+      if (info.style === "stroke" || info.style === "filled" || info.style === "mixed") {
+        styleCounts[info.style] += 1;
+      }
+      var width = round(rect.width);
+      var height = round(rect.height);
+      var sizeKey = width + "px";
+      sizeCounts.set(sizeKey, (sizeCounts.get(sizeKey) || 0) + 1);
+      if (info.strokeWidth) {
+        strokeWidthCounts.set(info.strokeWidth, (strokeWidthCounts.get(info.strokeWidth) || 0) + 1);
+      }
+
+      if (
+        smallSvgs.length < SVG_MAX_SMALL_COUNT &&
+        width <= SVG_MAX_SMALL_DIMENSION &&
+        height <= SVG_MAX_SMALL_DIMENSION
+      ) {
+        var outer = "";
+        try {
+          outer = String(svg.outerHTML || "");
+        } catch (error) {
+          outer = "";
+        }
+        if (outer && outer.length <= SVG_MAX_SNIPPET && !seenSnippets[outer]) {
+          seenSnippets[outer] = true;
+          var pathCount = 0;
+          try {
+            pathCount = svg.querySelectorAll("path").length;
+          } catch (error) {
+            pathCount = 0;
+          }
+          smallSvgs.push({
+            viewBox: normalizeValue(svgAttr(svg, "viewBox") || ""),
+            width: width,
+            height: height,
+            pathCount: pathCount,
+            snippet: outer,
+          });
+        }
+      }
+    }
+
+    var dominantStyle = "none";
+    var bestStyleCount = 0;
+    var styleOrder = ["stroke", "filled", "mixed"];
+    for (var s = 0; s < styleOrder.length; s++) {
+      var key = styleOrder[s];
+      if (styleCounts[key] > bestStyleCount) {
+        bestStyleCount = styleCounts[key];
+        dominantStyle = key;
+      }
+    }
+    var topStrokeWidths = topCountKeys(strokeWidthCounts, 5);
+    summary.count = inspected;
+    summary.style = dominantStyle;
+    summary.sizes = topCountKeys(sizeCounts, 5);
+    summary.strokeWidth = topStrokeWidths[0] || "";
+    summary.strokeWidths = topStrokeWidths;
+    summary.smallSvgs = smallSvgs;
+    summary.smallSvgCount = smallSvgs.length;
+    return summary;
+  }
+
+  /* ------------------------------------------------------------------ *
+   * Read-only interactions
+   *
+   * Never clicks, focuses, scrolls or navigates: only inspects the DOM and
+   * same-origin stylesheet rules that are already present in the document.
+   * ------------------------------------------------------------------ */
+
+  var MAX_INTERACTION_RULES = 8;
+  var MAX_INTERACTION_PROPERTIES = 8;
+  var MAX_INTERACTION_SELECTOR_LENGTH = 120;
+  var MAX_INTERACTION_RULE_DEPTH = 4;
+
+  function countSelectorMatches(doc, selector) {
+    try {
+      var nodes = doc.querySelectorAll(selector);
+      return nodes && typeof nodes.length === "number" ? nodes.length : 0;
+    } catch (error) {
+      return 0;
+    }
+  }
+
+  function detectStickyHeader(win, doc) {
+    var nodes;
+    try {
+      nodes = doc.querySelectorAll("header, nav, [role='banner'], [role='navigation']");
+    } catch (error) {
+      nodes = [];
+    }
+    var stickyHeight = null;
+    for (var i = 0; i < nodes.length; i++) {
+      var el = nodes[i];
+      if (!isRendered(win, el)) continue;
+      var style;
+      try {
+        style = win.getComputedStyle(el);
+      } catch (error) {
+        style = null;
+      }
+      if (!style) continue;
+      if (style.position !== "sticky" && style.position !== "fixed") continue;
+      var rect = el.getBoundingClientRect();
+      if (!rect || !(rect.height >= 1)) continue;
+      stickyHeight = round(rect.height);
+      break;
+    }
+    return { stickyHeader: stickyHeight !== null, stickyHeight: stickyHeight };
+  }
+
+  function stylePropertyNames(style) {
+    var names = [];
+    if (!style) return names;
+    var length = 0;
+    try {
+      length = typeof style.length === "number" ? style.length : 0;
+    } catch (error) {
+      length = 0;
+    }
+    if (length > 0) {
+      for (var i = 0; i < length && names.length < MAX_INTERACTION_PROPERTIES; i++) {
+        var name = "";
+        try {
+          name = style[i];
+        } catch (error) {
+          name = "";
+        }
+        name = normalizeValue(name);
+        if (name && names.indexOf(name) === -1) names.push(name);
+      }
+      return names;
+    }
+    // Fallback for plain-object style shims in tests.
+    var keys = Object.keys(style);
+    for (var k = 0; k < keys.length && names.length < MAX_INTERACTION_PROPERTIES; k++) {
+      var key = keys[k];
+      if (key === "length" || typeof style[key] !== "string") continue;
+      if (names.indexOf(key) === -1) names.push(key);
+    }
+    return names;
+  }
+
+  function collectInteractionRules(doc) {
+    var rules = [];
+    var byKey = {};
+
+    function addRule(rule) {
+      if (rules.length >= MAX_INTERACTION_RULES) return;
+      var selectorText = "";
+      try {
+        selectorText = String(rule.selectorText || "");
+      } catch (error) {
+        selectorText = "";
+      }
+      if (!selectorText) return;
+      var pseudo = null;
+      if (selectorText.indexOf(":focus-visible") !== -1) pseudo = ":focus-visible";
+      else if (selectorText.indexOf(":hover") !== -1) pseudo = ":hover";
+      if (!pseudo) return;
+      var selector = normalizeValue(selectorText).slice(0, MAX_INTERACTION_SELECTOR_LENGTH);
+      if (!selector) return;
+      var style;
+      try {
+        style = rule.style;
+      } catch (error) {
+        style = null;
+      }
+      var properties = stylePropertyNames(style);
+      if (!properties.length) return;
+
+      var key = pseudo + "|" + selector;
+      var existing = byKey[key];
+      if (existing) {
+        for (var p = 0; p < properties.length; p++) {
+          if (
+            existing.properties.length < MAX_INTERACTION_PROPERTIES &&
+            existing.properties.indexOf(properties[p]) === -1
+          ) {
+            existing.properties.push(properties[p]);
+          }
+        }
+        return;
+      }
+      var summary = { selector: selector, pseudo: pseudo, properties: properties };
+      byKey[key] = summary;
+      rules.push(summary);
+    }
+
+    function walkRules(ruleList, depth) {
+      if (!ruleList || depth > MAX_INTERACTION_RULE_DEPTH) return;
+      var length = 0;
+      try {
+        length = ruleList.length;
+      } catch (error) {
+        return;
+      }
+      for (var i = 0; i < length && rules.length < MAX_INTERACTION_RULES; i++) {
+        var rule;
+        try {
+          rule = ruleList[i];
+        } catch (error) {
+          continue;
+        }
+        if (!rule) continue;
+        var selectorText = "";
+        try {
+          selectorText = rule.selectorText || "";
+        } catch (error) {
+          selectorText = "";
+        }
+        if (selectorText) addRule(rule);
+        var nested = null;
+        try {
+          nested = rule.cssRules;
+        } catch (error) {
+          nested = null;
+        }
+        if (nested && nested.length) walkRules(nested, depth + 1);
+      }
+    }
+
+    var sheets;
+    try {
+      sheets = doc.styleSheets || [];
+    } catch (error) {
+      sheets = [];
+    }
+    for (var s = 0; s < sheets.length && rules.length < MAX_INTERACTION_RULES; s++) {
+      var sheet = sheets[s];
+      var sheetRules;
+      try {
+        sheetRules = sheet.cssRules;
+      } catch (error) {
+        // Cross-origin stylesheet: SecurityError, skip safely.
+        continue;
+      }
+      if (sheetRules) walkRules(sheetRules, 0);
+    }
+    return rules;
+  }
+
+  function collectInteractions(win, doc) {
+    var header = detectStickyHeader(win, doc);
+    return {
+      stickyHeader: header.stickyHeader,
+      stickyHeight: header.stickyHeight,
+      tabsCount: countSelectorMatches(doc, '[role="tablist"]'),
+      accordionCount: countSelectorMatches(doc, "details, [aria-expanded]"),
+      modalTriggerCount: countSelectorMatches(doc, '[aria-haspopup="dialog"], [data-state]'),
+      rules: collectInteractionRules(doc),
+    };
   }
 
   /* ------------------------------------------------------------------ *
@@ -1402,12 +1902,20 @@
       motion: motion,
       cssVariables: collectCssVariables(doc, colorCache, ctxRef),
       landmarks: collectLandmarks(win, doc),
+      svgSummary: collectSvgSummary(win, doc),
+      interactions: collectInteractions(win, doc),
     };
   }
 
   // Export for CommonJS tooling/tests and attach to globalThis for injection.
   if (typeof module !== "undefined" && module && module.exports) {
-    module.exports = { extractDesignTokens: extractDesignTokens };
+    module.exports = {
+      extractDesignTokens: extractDesignTokens,
+      collectLandmarks: collectLandmarks,
+      collectSvgSummary: collectSvgSummary,
+      collectInteractions: collectInteractions,
+    };
   }
   global.extractDesignTokens = extractDesignTokens;
+  global.collectInteractions = collectInteractions;
 })(typeof globalThis !== "undefined" ? globalThis : this);

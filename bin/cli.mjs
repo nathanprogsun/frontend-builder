@@ -7,6 +7,7 @@
  *   setup              Guide loading the bundled Chrome extension + installing the skill (read-only)
  *   install-skill      Install the Agent Skill for Claude Code, Codex, Cursor or Antigravity
  *   extract <url>      Extract design tokens + screenshots using optional Playwright fallback
+ *   verify [url]       Audit a running app: runtime errors, layout health, design-token fidelity
  *   doctor             Check Node, project, skill, Chrome extension, Chrome / Playwright
  */
 
@@ -559,6 +560,57 @@ async function cmdExtract(args, flags) {
 }
 
 /* ------------------------------------------------------------------ *
+ * verify
+ * ------------------------------------------------------------------ */
+
+async function cmdVerify(args, flags) {
+  if (flags.help) {
+    log("Usage: frontend-builder verify [url] [--tokens <path>] [--timeout <ms>]");
+    log("");
+    log("Audits a running app (default http://localhost:3000) at desktop 1440x900 and mobile 390x844:");
+    log("  - Runtime health: console.error + uncaught page errors");
+    log("  - Layout health: horizontal overflow + broken images");
+    log("  - Design fidelity vs reference tokens (default .frontend-builder/reference-tokens.json):");
+    log("    canvas / accent / textPrimary colors, h1.fontSize, and textPrimary/canvas contrast >= 3.0");
+    log("Exits non-zero on hard failures (HTTP >= 400, overflow, broken images, runtime errors) or failed fidelity checks.");
+    log("Requires optional Playwright (`npm install -D playwright`); reuses local Chrome.");
+    return;
+  }
+
+  const url = args[0] || "http://localhost:3000";
+  try {
+    new URL(url);
+  } catch {
+    fail(`Invalid URL: ${url}`);
+    process.exitCode = 1;
+    return;
+  }
+
+  let runner;
+  try {
+    runner = await import("../extractor/verify-runner.mjs");
+  } catch (error) {
+    fail(`Could not load the verify runner: ${error?.message || error}`);
+    process.exitCode = 1;
+    return;
+  }
+
+  try {
+    const report = await runner.verifyUrl(url, {
+      tokensPath: typeof flags.tokens === "string" ? flags.tokens : undefined,
+      timeout: Number(flags.timeout) || 45000,
+      log: (message) => log(`[verify] ${message}`),
+    });
+    log("");
+    log(runner.renderAuditReport(report));
+    process.exitCode = report.passed ? 0 : 1;
+  } catch (error) {
+    fail(error?.message || String(error));
+    process.exitCode = 1;
+  }
+}
+
+/* ------------------------------------------------------------------ *
  * doctor
  * ------------------------------------------------------------------ */
 
@@ -748,6 +800,9 @@ function printHelp() {
   log("                              --scope project|global, --dir <path>, --force");
   log("  extract <url>      Extract design tokens + screenshots (optional Playwright fallback)");
   log("                     [outputDir] defaults to .frontend-builder; options: --out <dir>, --timeout <ms>");
+  log("  verify [url]       Audit a running app (default http://localhost:3000): runtime errors,");
+  log("                     overflow, broken images, and design-token fidelity");
+  log("                     Options: --tokens <path> (default .frontend-builder/reference-tokens.json), --timeout <ms>");
   log("  doctor             Check Node, project (Next.js/Vite), skill, Chrome extension, Chrome / Playwright");
   log("                     Options: --dir <path>");
   log("");
@@ -755,6 +810,7 @@ function printHelp() {
   log("  npx github:nathanprogsun/frontend-builder create my-app");
   log("  npx github:nathanprogsun/frontend-builder setup");
   log("  npx github:nathanprogsun/frontend-builder extract https://example.com");
+  log("  npx github:nathanprogsun/frontend-builder verify http://localhost:3000");
   log("  npx github:nathanprogsun/frontend-builder install-skill");
   log("  npx github:nathanprogsun/frontend-builder doctor");
 }
@@ -767,8 +823,11 @@ async function main() {
     return;
   }
   if (parsed.flags.help) {
-    printHelp();
-    return;
+    // Commands with their own usage text handle --help after dispatch.
+    if (parsed.command !== "verify" && parsed.command !== "extract") {
+      printHelp();
+      return;
+    }
   }
   if (!parsed.command) {
     printHelp();
@@ -789,6 +848,9 @@ async function main() {
       break;
     case "extract":
       await cmdExtract(parsed.args, parsed.flags);
+      break;
+    case "verify":
+      await cmdVerify(parsed.args, parsed.flags);
       break;
     case "doctor":
       await cmdDoctor(parsed.args, parsed.flags);

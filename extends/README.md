@@ -118,7 +118,7 @@ and for cases where you must not touch the project source.
 
 ```text
 extends/
-├── manifest.json      # MV3 (0.1.0-alpha.3): activeTab, scripting, storage only (no host permissions)
+├── manifest.json      # MV3 (0.2.0-alpha.1): activeTab, scripting, storage only (no host permissions)
 ├── background.js      # Action click / shortcut -> inject or toggle; COPYDOM_CAPTURE_TAB via activeTab; no network
 ├── probe-main.js      # MAIN world: React Fiber + Vue stack probe, runtime error ring buffer
 ├── content-ui.js      # ISOLATED world: Shadow DOM UI, screenshot crop, Markdown export

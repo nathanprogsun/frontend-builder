@@ -20,6 +20,7 @@ Paths in this skill (relative to this `SKILL.md`):
 - `extractor/token-extractor-core.js` — zero-dependency browser-side token extraction engine (`extractDesignTokens()`).
 - `extractor/formatters.mjs` — deterministic formatters: `generateShadcnThemeCss(tokens)` and `generateDesignMd(tokens)`.
 - `extractor/playwright-runner.mjs` — optional Playwright fallback used by `npx github:nathanprogsun/frontend-builder extract <url>`.
+- `extractor/verify-runner.mjs` — verification audit used by `npx github:nathanprogsun/frontend-builder verify [url]` (runtime errors, layout health, design-token fidelity).
 
 If `extractor/token-extractor-core.js` is missing in this skill folder (for example a partial manual copy), use `npx github:nathanprogsun/frontend-builder extract <url>` for the CLI fallback, or ask the user to reinstall the skill with `npx github:nathanprogsun/frontend-builder install-skill`.
 
@@ -77,7 +78,7 @@ Vite + React project, work in place instead.
 2. Inject the contents of `extractor/token-extractor-core.js` into the page and call `extractDesignTokens()`.
 3. Save the returned JSON to `.frontend-builder/reference-tokens.json`.
 4. Generate `.frontend-builder/shadcn-theme.css` and `.frontend-builder/DESIGN.md` from the tokens (e.g. with `generateShadcnThemeCss(tokens)` / `generateDesignMd(tokens)` from `extractor/formatters.mjs`, or let the CLI below write them).
-5. Take first-screen screenshots: `.frontend-builder/desktop.png` (1440×900).
+5. Take first-screen screenshots: `.frontend-builder/desktop.png` (1440×900). If your host can clip/capture per-element, also save up to 8 section screenshots to `.frontend-builder/sections/NN-*.png` (header, main sections, footer) and reference them in `DESIGN.md`'s Section Breakdown.
 6. Repeat at mobile `390×844` and save `.frontend-builder/mobile.png` (tokens JSON stays the desktop capture).
 
 > **Host note — Antigravity:** the Antigravity built-in browser subagent runs in an isolated sandbox and does **not** support `page.evaluate` / `addScriptTag` injection of external scripts. In Antigravity:
@@ -90,15 +91,15 @@ Vite + React project, work in place instead.
 npx github:nathanprogsun/frontend-builder extract <url> [outputDir]
 ```
 
-This writes `.frontend-builder/reference-tokens.json`, `.frontend-builder/shadcn-theme.css` (Tailwind v4 `@theme inline` + `:root` variables with WCAG-picked foregrounds), `.frontend-builder/DESIGN.md` (palette, typography, shape/spacing, motion tokens, landmarks, do's & don'ts), `.frontend-builder/desktop.png` and `.frontend-builder/mobile.png` (pass a second positional `outputDir` or `--out <dir>` to write elsewhere). Playwright is optional: if it is missing, the command prints `npm install -D playwright` (it reuses local Google Chrome first, so no Chromium download is usually needed). If a captcha / Cloudflare challenge is detected, the runner aborts — **never attempt to bypass it**; ask the user to open the URL in a visible browser and share a screenshot or tokens, or to run token extraction in the host browser.
+This writes `.frontend-builder/reference-tokens.json`, `.frontend-builder/shadcn-theme.css` (Tailwind v4 `@theme inline` + `:root` variables with WCAG-picked foregrounds), `.frontend-builder/DESIGN.md` (palette, typography, shape/spacing, motion tokens, interactions, landmarks, section breakdown, iconography, do's & don'ts), `.frontend-builder/desktop.png`, `.frontend-builder/mobile.png`, and up to 8 per-section desktop screenshots in `.frontend-builder/sections/NN-*.png` (pass a second positional `outputDir` or `--out <dir>` to write elsewhere). Playwright is optional: if it is missing, the command prints `npm install -D playwright` (it reuses local Google Chrome first, so no Chromium download is usually needed). If a captcha / Cloudflare challenge is detected, the runner aborts — **never attempt to bypass it**; ask the user to open the URL in a visible browser and share a screenshot or tokens, or to run token extraction in the host browser.
 
 If neither browser path is available, tell the user tokens could not be extracted and proceed only with the information they can provide (screenshots, brand colors). Do not invent token values silently.
 
-### 3. Apply tokens to the project
+### 3. Spec-Then-Build protocol (mandatory)
 
-**Read `.frontend-builder/DESIGN.md` first** — it summarizes the palette, contrast notes, typography scale, open-source Google Font fallbacks for proprietary fonts, shape/spacing, motion tokens, page landmarks, and do's & don'ts. Then **apply `.frontend-builder/shadcn-theme.css` directly into `app/globals.css`** (merge its `:root` variables / `.dark` block into the existing file, keeping the project's `@import` and `@theme inline` setup intact; use `src/app/globals.css` when the project uses `src/app/`).
+**Write the spec first, then build.** **Read `.frontend-builder/DESIGN.md` first** — it summarizes the palette, contrast notes, typography scale, open-source Google Font fallbacks for proprietary fonts, shape/spacing, motion tokens, page landmarks, the **Section Breakdown** table, **Iconography & SVG Style**, and do's & don'ts.
 
-You can also consult `.frontend-builder/reference-tokens.json` (schema: `meta`, `colors`, `typography`, `shapeAndSpacing`, `motion`, `cssVariables`, `landmarks`):
+You can also consult `.frontend-builder/reference-tokens.json` (schema: `meta`, `colors`, `typography`, `shapeAndSpacing`, `motion`, `cssVariables`, `landmarks`, `svgSummary`, `interactions`):
 
 - **Colors → `app/globals.css`**: the generated `shadcn-theme.css` already maps tokens to shadcn variables (with WCAG relative-luminance contrast for `--primary-foreground`); write hex values into the `:root` semantic variables (keep the shadcn `@theme inline` / custom-variant setup intact):
 
@@ -115,14 +116,38 @@ You can also consult `.frontend-builder/reference-tokens.json` (schema: `meta`, 
 
   If a dark theme is evident (dark canvas), also provide a sensible `.dark` override; never break the existing light/dark structure. Prefer these variables over hard-coded arbitrary colors in components.
 - **Typography → `app/layout.tsx`**: pick the closest free Google font using the mapping table in `references/nextjs-rules.md`, load it with `next/font/google` (`display: "swap"`, `variable: "--font-sans"`), and configure sizes/weights from `typography.scale` (`h1`, `h2`, `body`, `button`, `code`). Use `typography.loadedFonts` only as a signal of the reference site's font character.
-- **Shape & spacing**: encode `shapeAndSpacing.shadows`, `containerMaxWidth`, `sectionPaddingY`, and radii as CSS variables/utilities or Tailwind classes. Match section rhythm to `landmarks` (header height, section order, headings).
+- **Shape & spacing**: encode `shapeAndSpacing.shadows`, `containerMaxWidth`, `sectionPaddingY`, and radii as CSS variables/utilities or Tailwind classes. Match section rhythm to `landmarks` / `## Section Breakdown` (header height, section order, headings, display/grid/flex layout, gaps, padding).
 - **Motion**: reuse `motion.topDurations` / `motion.topEasings` for hover, focus, and reveal transitions instead of inventing arbitrary timings.
+- **Interactions**: use `interactions` / `## Interactions` in `DESIGN.md` to mirror sticky/fixed headers (`stickyHeader`, `stickyHeight`), tabs/accordions/modal triggers (`tabsCount`, `accordionCount`, `modalTriggerCount`), and observed `:hover` / `:focus-visible` rule properties.
+- **Iconography**: match `svgSummary` style (stroke vs filled vs mixed), common sizes, and common `strokeWidth` using `lucide-react` or the small captured SVG snippets.
 - Respect existing project conventions; if the project uses `src/app/`, use `src/app/globals.css` instead.
 
-### 4. Build the page
+Build in this exact order:
+
+#### 3a. Foundation first
+
+Before writing any page section:
+
+1. **`shadcn-theme.css` → `app/globals.css`**: apply `.frontend-builder/shadcn-theme.css` directly into `app/globals.css` (merge its `:root` variables / `.dark` block into the existing file, keeping the project's `@import` and `@theme inline` setup intact; use `src/app/globals.css` when the project uses `src/app/`).
+2. **Fonts → `app/layout.tsx`**: load the chosen Google font(s) with `next/font/google` (`display: "swap"`, `variable: "--font-sans"` / `"--font-mono"`).
+3. **`app/layout.tsx`**: wire font variables, metadata/title, body classes, and global layout (header/footer wrappers only if shared; otherwise in page sections).
+
+Do not start building sections until the foundation is in place.
+
+#### 3b. Section-by-section modular build
+
+- Read the `## Section Breakdown` table in `.frontend-builder/DESIGN.md` and open each `.frontend-builder/sections/*.png` screenshot as the visual spec for that section.
+- Build **one focused component per section** in `components/` (e.g. `components/hero.tsx`, `components/features.tsx`), keeping each component **under 150 lines**. Match the section's layout (`display` / `gridColumns` / `flexDirection` / `gap`), size (height / padding), typography, and visual detail.
+- Assemble the page in `app/page.tsx` by importing the section components in the landmark order (header → sections → footer). Do not build the entire page in one giant file.
+
+#### 3c. shadcn/ui primitives
+
+- Prefer `npx shadcn@latest add <component>` for standard UI primitives (button, card, input, dialog, sheet, tabs, etc.) instead of hand-rolling them.
+- Use existing `components/ui/` primitives and `lucide-react` icons. Never edit `components/ui/` internals.
+
+### 4. Build quality
 
 - Follow `references/nextjs-rules.md` and `references/edit-constraints.md`.
-- Compose sections as components in `components/` and assemble `app/page.tsx`. Use shadcn/ui primitives from `components/ui/` and `lucide-react` icons. Never edit `components/ui/` internals.
 - Match the reference's layout structure, hierarchy, spacing, imagery treatment (use tasteful gradient/SVG placeholders or CSS art when no assets exist), and both desktop and mobile breakpoints.
 - Fill real, domain-appropriate content — **no Lorem ipsum or placeholder copy** — and implement hover, focus-visible, empty, disabled, and loading states where relevant.
 
@@ -195,3 +220,25 @@ The pasted Markdown typically includes:
 - No reporting success before `npx tsc --noEmit` passes.
 - No silent changes to global configs, MCP config files, or package.json dependencies outside the requested task.
 - No project intrusion for feedback tooling: do not add overlay packages, layout mounts, or background servers.
+
+---
+
+## Phase 3 — Verification Gate
+
+Before reporting a build or visual edit as complete, run the read-only audit
+against the running app (requires the dev server up and Playwright available —
+it reuses local Google Chrome first):
+
+```bash
+npx github:nathanprogsun/frontend-builder verify [url]
+```
+
+- `url` defaults to `http://localhost:3000`.
+- Options: `--tokens <path>` (reference tokens, default `.frontend-builder/reference-tokens.json`), `--timeout <ms>` (default `45000`).
+- Inspects desktop `1440×900` and mobile `390×844` and reports PASS / WARN / FAIL items:
+  - **Runtime health:** `console.error` and uncaught `pageerror` counts + messages.
+  - **Layout health:** horizontal overflow (`scrollWidth > innerWidth` + `overflowPx`) and broken images (`img.complete && img.naturalWidth === 0`).
+  - **Design fidelity** (when reference tokens exist): `colors.canvas`, `colors.accent`, `colors.textPrimary`, `typography.scale.h1.fontSize`, and WCAG contrast of `textPrimary` on `canvas` (must be ≥ `3.0:1`).
+- The command exits non-zero on hard failures (HTTP ≥ 400, horizontal overflow, broken images, runtime errors) and on failed fidelity checks. Fix the reported items, re-run `npx tsc --noEmit`, and re-run `verify` before reporting completion.
+- Pass `--tokens <path>` when the reference tokens live somewhere other than `.frontend-builder/reference-tokens.json`.
+- If Playwright is missing, `verify` fails fast with `npm install -D playwright`; alternatively perform the same checks in the host's built-in browser and report the results.

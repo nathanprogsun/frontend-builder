@@ -28,6 +28,11 @@ const VIEWPORTS = [
   { name: "mobile", width: 390, height: 844 },
 ];
 
+const MAX_SECTION_SCREENSHOTS = 8;
+const MAX_SECTION_CLIP_HEIGHT = 1200;
+const STICKY_HIDE_STYLE_ID = "__fb_hide_sticky";
+const STICKY_HIDE_ATTR = "data-fb-hide-sticky";
+
 const CHALLENGE_SELECTORS = [
   "#challenge-form",
   "#cf-challenge-running",
@@ -92,7 +97,7 @@ function normalizePlaywrightModule(mod) {
   return mod;
 }
 
-async function loadPlaywright() {
+export async function loadPlaywright() {
   try {
     return normalizePlaywrightModule(await import("playwright"));
   } catch {
@@ -108,7 +113,7 @@ async function loadPlaywright() {
   }
 }
 
-async function launchBrowser(chromium) {
+export async function launchBrowser(chromium) {
   try {
     return await chromium.launch({ channel: "chrome", headless: true });
   } catch (chromeError) {
@@ -166,7 +171,204 @@ export async function detectChallenge(page, url) {
   return null;
 }
 
-async function captureViewport(browser, coreSource, url, viewport, timeout) {
+function toDisplayPath(filePath) {
+  const relative = path.relative(process.cwd(), filePath);
+  if (relative && !relative.startsWith("..") && !path.isAbsolute(relative)) {
+    return relative.split(path.sep).join("/");
+  }
+  return filePath;
+}
+
+function collectSectionTargets(tokens) {
+  const targets = [];
+  const landmarks = Array.isArray(tokens && tokens.landmarks) ? tokens.landmarks : [];
+  for (const landmark of landmarks) {
+    if (!landmark) continue;
+    if (landmark.tag === "main") {
+      const sections = Array.isArray(landmark.sections) ? landmark.sections : [];
+      for (const section of sections) {
+        if (!section) continue;
+        targets.push({ node: section, kind: "section", label: "section" });
+      }
+    } else if (landmark.tag === "header") {
+      targets.push({ node: landmark, kind: "header", label: "header" });
+    } else if (landmark.tag === "footer") {
+      targets.push({ node: landmark, kind: "footer", label: "footer" });
+    }
+  }
+  return targets.slice(0, MAX_SECTION_SCREENSHOTS);
+}
+
+async function scrollPageToSettle(page) {
+  await page
+    .evaluate(async () => {
+      const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+      const doc = document.documentElement;
+      const body = document.body;
+      const scrollHeight = Math.max(
+        doc ? doc.scrollHeight : 0,
+        body ? body.scrollHeight : 0,
+        window.innerHeight || 0
+      );
+      const maxY = Math.max(0, scrollHeight - (window.innerHeight || 0));
+      if (maxY <= 0) return;
+      const stepSize = Math.max(200, Math.round((window.innerHeight || 800) * 0.85));
+      const totalSteps = Math.min(5, Math.max(1, Math.ceil(maxY / stepSize)));
+      for (let i = 1; i <= totalSteps; i++) {
+        window.scrollTo(0, Math.round((maxY * i) / totalSteps));
+        await sleep(150);
+      }
+      window.scrollTo(0, 0);
+      await sleep(300);
+    })
+    .catch(() => {});
+}
+
+async function setStickyHeaderHidden(page, hidden) {
+  await page
+    .evaluate(
+      ({ styleId, attr, hidden }) => {
+        const previous = document.getElementById(styleId);
+        if (previous) previous.remove();
+        const marked = document.querySelectorAll(`[${attr}]`);
+        for (const el of marked) el.removeAttribute(attr);
+        if (!hidden) return;
+
+        let scanned = 0;
+        const candidates = document.querySelectorAll("body *");
+        for (const el of candidates) {
+          if (scanned++ > 4000) break;
+          const tag = el.tagName;
+          if (tag === "SCRIPT" || tag === "STYLE" || tag === "LINK" || tag === "META") continue;
+          let style;
+          try {
+            style = window.getComputedStyle(el);
+          } catch {
+            continue;
+          }
+          if (!style || (style.position !== "fixed" && style.position !== "sticky")) continue;
+          const role = el.getAttribute("role") || "";
+          const className =
+            typeof el.className === "string" ? el.className : el.getAttribute("class") || "";
+          const id = el.id || "";
+          const signature = `${id} ${className}`;
+          const isHeaderNav =
+            tag === "HEADER" ||
+            tag === "NAV" ||
+            role === "banner" ||
+            role === "navigation" ||
+            /header|nav|navbar|navigation|topbar|menu/i.test(signature);
+          if (!isHeaderNav) {
+            const rect = el.getBoundingClientRect();
+            if (rect.top > 12 || rect.height > 200) continue;
+          }
+          el.setAttribute(attr, "1");
+        }
+
+        const style = document.createElement("style");
+        style.id = styleId;
+        style.textContent = `[${attr}] { visibility: hidden !important; pointer-events: none !important; }`;
+        (document.head || document.documentElement).appendChild(style);
+      },
+      { styleId: STICKY_HIDE_STYLE_ID, attr: STICKY_HIDE_ATTR, hidden }
+    )
+    .catch(() => {});
+}
+
+async function captureSectionScreenshots(page, tokens, sectionsDir, viewport) {
+  const targets = collectSectionTargets(tokens);
+  const sectionFiles = [];
+  const screenshotMeta = [];
+  if (!targets.length) return sectionFiles;
+
+  await mkdir(sectionsDir, { recursive: true });
+  const bounds = await page
+    .evaluate(() => {
+      const doc = document.documentElement;
+      const body = document.body;
+      return {
+        scrollHeight: Math.max(
+          doc ? doc.scrollHeight : 0,
+          body ? body.scrollHeight : 0,
+          window.innerHeight || 0
+        ),
+        scrollWidth: Math.max(
+          doc ? doc.scrollWidth : 0,
+          body ? body.scrollWidth : 0,
+          window.innerWidth || 0
+        ),
+        clientWidth: doc ? doc.clientWidth : window.innerWidth || 0,
+      };
+    })
+    .catch(() => ({
+      scrollHeight: viewport.height,
+      scrollWidth: viewport.width,
+      clientWidth: viewport.width,
+    }));
+
+  const layoutWidth = Math.min(
+    bounds.clientWidth || viewport.width,
+    bounds.scrollWidth || viewport.width
+  );
+  const clipWidth = Math.max(1, Math.round(layoutWidth));
+  const scrollHeight = Math.max(1, Math.round(bounds.scrollHeight || viewport.height));
+
+  let stickyHidden = false;
+  try {
+    for (let i = 0; i < targets.length; i++) {
+      const target = targets[i];
+      const wantStickyHidden = target.kind !== "header";
+      if (wantStickyHidden !== stickyHidden) {
+        await setStickyHeaderHidden(page, wantStickyHidden);
+        stickyHidden = wantStickyHidden;
+      }
+
+      const yValue = Number(target.node.y);
+      const heightValue = Number(target.node.height);
+      const y = Math.max(
+        0,
+        Math.min(Math.round(Number.isFinite(yValue) ? yValue : 0), Math.max(0, scrollHeight - 1))
+      );
+      let height = Math.min(
+        Math.round(Number.isFinite(heightValue) ? heightValue : 0),
+        MAX_SECTION_CLIP_HEIGHT
+      );
+      height = Math.min(height, scrollHeight - y);
+      if (height < 1) continue;
+
+      await page.evaluate((top) => window.scrollTo(0, top), Math.max(0, y - 40)).catch(() => {});
+      await page.waitForTimeout(150);
+
+      const fileName = `${String(i + 1).padStart(2, "0")}-${target.label}.png`;
+      const filePath = path.join(sectionsDir, fileName);
+      // fullPage + clip lets below-the-fold sections (y beyond the initial viewport)
+      // be captured reliably instead of being clipped to the first screen.
+      const buffer = await page.screenshot({
+        type: "png",
+        fullPage: true,
+        clip: { x: 0, y, width: clipWidth, height },
+      });
+      await writeFile(filePath, buffer);
+
+      const displayPath = toDisplayPath(filePath);
+      target.node.screenshot = displayPath;
+      sectionFiles.push(filePath);
+      screenshotMeta.push({
+        index: i + 1,
+        kind: target.kind,
+        sectionIndex: target.node.index != null ? target.node.index : null,
+        path: displayPath,
+      });
+    }
+  } finally {
+    if (stickyHidden) await setStickyHeaderHidden(page, false);
+  }
+
+  if (screenshotMeta.length) tokens.sectionScreenshots = screenshotMeta;
+  return sectionFiles;
+}
+
+async function captureViewport(browser, coreSource, url, viewport, timeout, options = {}) {
   const context = await browser.newContext({
     viewport: { width: viewport.width, height: viewport.height },
     deviceScaleFactor: 1,
@@ -202,10 +404,26 @@ async function captureViewport(browser, coreSource, url, viewport, timeout) {
       }
     }
 
+    // Desktop only: scroll through the page so scroll-reveal and lazy sections settle
+    // (opacity: 0 reveals, IntersectionObserver content, etc.) before extraction.
+    if (viewport.name === "desktop") {
+      await scrollPageToSettle(page);
+    }
+
     // Inject the shared browser-side extractor and run it in the page context.
     const tokens = await page.evaluate(`${coreSource}\n;extractDesignTokens();`);
     const screenshot = await page.screenshot({ type: "png", fullPage: false });
-    return { tokens, screenshot };
+
+    let sectionFiles = [];
+    if (viewport.name === "desktop" && options.sectionsDir) {
+      sectionFiles = await captureSectionScreenshots(
+        page,
+        tokens,
+        options.sectionsDir,
+        viewport
+      ).catch(() => []);
+    }
+    return { tokens, screenshot, sectionFiles };
   } finally {
     await context.close().catch(() => {});
   }
@@ -230,10 +448,13 @@ export async function extractWithPlaywright(url, options = {}) {
 
   const browser = await launchBrowser(chromium);
   const results = {};
+  const sectionsDir = path.join(outDir, "sections");
   try {
     for (const viewport of VIEWPORTS) {
       log(`Capturing ${viewport.name} (${viewport.width}x${viewport.height})...`);
-      results[viewport.name] = await captureViewport(browser, coreSource, url, viewport, timeout);
+      results[viewport.name] = await captureViewport(browser, coreSource, url, viewport, timeout, {
+        sectionsDir: viewport.name === "desktop" ? sectionsDir : null,
+      });
     }
   } finally {
     await browser.close().catch(() => {});
@@ -241,6 +462,7 @@ export async function extractWithPlaywright(url, options = {}) {
 
   // The reference token document uses the desktop viewport; screenshots cover both.
   const tokens = results.desktop.tokens;
+  const sectionFiles = results.desktop.sectionFiles || [];
   const desktopShot = path.join(outDir, "desktop.png");
   const mobileShot = path.join(outDir, "mobile.png");
   const tokensPath = path.join(outDir, "reference-tokens.json");
@@ -256,7 +478,8 @@ export async function extractWithPlaywright(url, options = {}) {
   return {
     tokens,
     outputDir: outDir,
-    files: [tokensPath, themeCssPath, designMdPath, desktopShot, mobileShot],
+    sectionFiles,
+    files: [tokensPath, themeCssPath, designMdPath, desktopShot, mobileShot, ...sectionFiles],
   };
 }
 
@@ -293,6 +516,7 @@ function printHelp() {
       "  <out>/DESIGN.md         (design system brief for coding agents)",
       "  <out>/desktop.png   (1440x900)",
       "  <out>/mobile.png    (390x844)",
+      "  <out>/sections/NN-*.png (up to 8 per-section screenshots, desktop)",
       "",
       "outputDir defaults to .frontend-builder (a second positional argument or --out overrides it).",
     ].join("\n")
