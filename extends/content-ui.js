@@ -1416,23 +1416,37 @@
   function requestTabCapture() {
     return new Promise((resolve) => {
       if (typeof chrome === "undefined" || !chrome.runtime || typeof chrome.runtime.sendMessage !== "function") {
-        resolve(null);
+        resolve({ dataUrl: null, error: "Chrome extension runtime unavailable" });
         return;
       }
+      let settled = false;
+      const timer = window.setTimeout(() => {
+        if (!settled) {
+          settled = true;
+          resolve({ dataUrl: null, error: "Capture timed out — reload extension or click icon again" });
+        }
+      }, 4000);
       try {
         chrome.runtime.sendMessage({ type: CAPTURE_MESSAGE }, (response) => {
+          if (settled) return;
+          settled = true;
+          window.clearTimeout(timer);
           if (chrome.runtime.lastError) {
-            resolve(null);
+            resolve({ dataUrl: null, error: chrome.runtime.lastError.message || "Runtime error" });
             return;
           }
           if (response && response.ok && typeof response.dataUrl === "string") {
-            resolve(response.dataUrl);
+            resolve({ dataUrl: response.dataUrl, error: null });
           } else {
-            resolve(null);
+            resolve({ dataUrl: null, error: (response && response.error) || "captureVisibleTab failed" });
           }
         });
-      } catch {
-        resolve(null);
+      } catch (err) {
+        if (!settled) {
+          settled = true;
+          window.clearTimeout(timer);
+          resolve({ dataUrl: null, error: err && err.message ? err.message : "sendMessage failed" });
+        }
       }
     });
   }
@@ -1531,6 +1545,7 @@
       const link = document.createElement("a");
       link.href = url;
       link.download = filename;
+      link.setAttribute("data-copydom-internal", "1");
       link.style.display = "none";
       (document.body || document.documentElement).appendChild(link);
       link.click();
@@ -1551,9 +1566,11 @@
     try {
       await nextFrame();
       await nextFrame();
-      const dataUrl = await requestTabCapture();
+      const { dataUrl, error } = await requestTabCapture();
+      // Restore overlay visibility immediately after capture completes.
+      host.style.opacity = previousOpacity || "";
       if (!dataUrl) {
-        toast("Screenshot capture failed", 2200);
+        toast(`Screenshot failed: ${error || "click the CopyDom icon to re-enable"}`, 3200);
         return;
       }
       const blob = await cropCaptureBlob(dataUrl);
@@ -1573,10 +1590,11 @@
       if (!copied) downloadBlob(blob, "copydom-capture.png");
       toast(
         copied ? "Screenshot copied to clipboard" : "Screenshot downloaded (copydom-capture.png)",
-        2200
+        2600
       );
-    } catch {
-      toast("Screenshot capture failed", 2200);
+    } catch (err) {
+      host.style.opacity = previousOpacity || "";
+      toast(`Screenshot failed: ${(err && err.message) || "unknown error"}`, 3200);
     } finally {
       host.style.opacity = previousOpacity || "";
       state.capturing = false;
@@ -1808,6 +1826,8 @@
 
   function onClick(event) {
     if (!state.active || state.minimized) return;
+    if (!event.isTrusted) return;
+    if (event.target && event.target.getAttribute && event.target.getAttribute("data-copydom-internal")) return;
     if (isOwnEvent(event)) return;
     if (state.popoverOpen) return;
     if (state.areaMode || !state.editMode) return;

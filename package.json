@@ -1,6 +1,6 @@
 {
   "name": "frontend-builder",
-  "version": "0.1.0-alpha.2",
+  "version": "0.1.0-alpha.3",
   "description": "Headless v0 workflow for coding agents: Next.js + shadcn/ui scaffolding, design-token extraction from real websites, and zero-server zero-drift visual feedback via a bundled Chrome extension.",
   "type": "module",
   "license": "MIT",
