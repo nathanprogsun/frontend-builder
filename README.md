@@ -270,8 +270,8 @@ in `chrome.storage.local`. Full details and troubleshooting are in
 | `frontend-builder create <dir>` | Copy the embedded Next.js template, rename the package, install dependencies | `--pm npm\|pnpm\|yarn\|bun`, `--no-install` |
 | `frontend-builder setup` | Read-only guide: prints the `extends/` Chrome extension path + load steps and skill install command; never modifies project files | `--dir <path>` |
 | `frontend-builder install-skill` | Interactive host + scope selection; copies skill + extractor | `--host` (alias `--target`) `claude-code\|codex\|cursor\|antigravity\|all`, `--scope project\|global`, `--dir <path>`, `--force`, `--yes` |
-| `frontend-builder extract <url> [outputDir]` | Playwright fallback: extract tokens and desktop/mobile screenshots | `[outputDir]` or `--out <dir>` (default `.frontend-builder`), `--timeout <ms>` |
-| `frontend-builder verify [url]` | Audit a running app (default `http://localhost:3000`): runtime errors, horizontal overflow, broken images, and design-token fidelity at `1440×900` + `390×844` | `--tokens <path>` (default `.frontend-builder/reference-tokens.json`), `--timeout <ms>` |
+| `frontend-builder extract <url> [outputDir]` | Playwright fallback: extract tokens (light + `.dark`), screenshots & optional assets | `[outputDir]` or `--out <dir>` (default `.frontend-builder`), `--assets`, `--no-dark`, `--timeout <ms>` |
+| `frontend-builder verify [url]` | Audit a running app (default `http://localhost:3000`): runtime errors, horizontal overflow, broken images, design-token fidelity & pixel diff at `1440×900` + `390×844` | `--tokens <path>` (default `.frontend-builder/reference-tokens.json`), `--diff [dir]`, `--timeout <ms>` |
 | `frontend-builder doctor` | Check Node, project (Next.js/Vite), host skill, Chrome extension directory (`extends/manifest.json`), Chrome, optional Playwright | `--dir <path>` |
 
 ## Token JSON schema (summary)

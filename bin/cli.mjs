@@ -541,6 +541,8 @@ async function cmdExtract(args, flags) {
     const result = await runner.extractWithPlaywright(url, {
       outDir: outputDir,
       timeout: Number(flags.timeout) || 45000,
+      assets: Boolean(flags.assets),
+      noDark: Boolean(flags["no-dark"]),
       log: (message) => log(`[extract] ${message}`),
     });
     log("");
@@ -565,13 +567,14 @@ async function cmdExtract(args, flags) {
 
 async function cmdVerify(args, flags) {
   if (flags.help) {
-    log("Usage: frontend-builder verify [url] [--tokens <path>] [--timeout <ms>]");
+    log("Usage: frontend-builder verify [url] [--tokens <path>] [--diff [dir]] [--timeout <ms>]");
     log("");
     log("Audits a running app (default http://localhost:3000) at desktop 1440x900 and mobile 390x844:");
     log("  - Runtime health: console.error + uncaught page errors");
     log("  - Layout health: horizontal overflow + broken images");
     log("  - Design fidelity vs reference tokens (default .frontend-builder/reference-tokens.json):");
     log("    canvas / accent / textPrimary colors, h1.fontSize, and textPrimary/canvas contrast >= 3.0");
+    log("  - Visual pixel diff (--diff [dir], defaults to tokens dir; writes diff-*.png)");
     log("Exits non-zero on hard failures (HTTP >= 400, overflow, broken images, runtime errors) or failed fidelity checks.");
     log("Requires optional Playwright (`npm install -D playwright`); reuses local Chrome.");
     return;
@@ -596,8 +599,16 @@ async function cmdVerify(args, flags) {
   }
 
   try {
+    const tokensPath = typeof flags.tokens === "string" ? flags.tokens : undefined;
+    const diffDir =
+      typeof flags.diff === "string"
+        ? flags.diff
+        : flags.diff === true
+          ? path.dirname(tokensPath || ".frontend-builder/reference-tokens.json")
+          : undefined;
     const report = await runner.verifyUrl(url, {
-      tokensPath: typeof flags.tokens === "string" ? flags.tokens : undefined,
+      tokensPath,
+      diffDir,
       timeout: Number(flags.timeout) || 45000,
       log: (message) => log(`[verify] ${message}`),
     });
@@ -799,10 +810,10 @@ function printHelp() {
   log("                     Options: --host (or --target) claude-code|codex|cursor|antigravity|all,");
   log("                              --scope project|global, --dir <path>, --force");
   log("  extract <url>      Extract design tokens + screenshots (optional Playwright fallback)");
-  log("                     [outputDir] defaults to .frontend-builder; options: --out <dir>, --timeout <ms>");
+  log("                     [outputDir] defaults to .frontend-builder; options: --out <dir>, --assets, --no-dark, --timeout <ms>");
   log("  verify [url]       Audit a running app (default http://localhost:3000): runtime errors,");
-  log("                     overflow, broken images, and design-token fidelity");
-  log("                     Options: --tokens <path> (default .frontend-builder/reference-tokens.json), --timeout <ms>");
+  log("                     overflow, broken images, design-token fidelity, and visual diff");
+  log("                     Options: --tokens <path> (default .frontend-builder/reference-tokens.json), --diff [dir], --timeout <ms>");
   log("  doctor             Check Node, project (Next.js/Vite), skill, Chrome extension, Chrome / Playwright");
   log("                     Options: --dir <path>");
   log("");

@@ -19,6 +19,7 @@ import { mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { loadPlaywright, launchBrowser } from "./playwright-runner.mjs";
+import { comparePngBuffers } from "./png-diff.mjs";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -293,7 +294,7 @@ export function compareTokens(referenceTokens, currentTokens) {
  * @returns {{ url: string, passed: boolean, checks: object[], summary: { total: number, pass: number, warn: number, fail: number } }}
  */
 export function evaluateAudit(input = {}) {
-  const { url = "", httpStatus = null, viewports = [], referenceTokens = null } = input;
+  const { url = "", httpStatus = null, viewports = [], referenceTokens = null, visualDiffs } = input;
   const checks = [];
   const add = (check) => {
     checks.push({
@@ -377,6 +378,38 @@ export function evaluateAudit(input = {}) {
       status: "WARN",
       detail: "reference tokens not found — token comparison skipped",
     });
+  }
+
+  if (Array.isArray(visualDiffs)) {
+    for (const diff of visualDiffs) {
+      if (!diff) continue;
+      const name = diff.name || "desktop";
+      if (diff.error) {
+        add({
+          id: `visual-diff-${name}`,
+          category: "Visual Diff",
+          viewport: name,
+          label: "Visual diff",
+          status: "WARN",
+          detail: diff.error,
+        });
+        continue;
+      }
+      const mismatchPct = Number(diff.mismatchPct || 0);
+      const status = mismatchPct > 35 ? "FAIL" : mismatchPct > 15 ? "WARN" : "PASS";
+      const worst = diff.worstBand
+        ? ` (worst band: ${diff.worstBand.band} ${diff.worstBand.mismatchPct}%)`
+        : "";
+      const outNote = diff.diffPath ? ` -> ${diff.diffPath}` : "";
+      add({
+        id: `visual-diff-${name}`,
+        category: "Visual Diff",
+        viewport: name,
+        label: "Visual diff",
+        status,
+        detail: `similarity ${diff.similarityPct}%, mismatch ${mismatchPct}%${worst}${outNote}`,
+      });
+    }
   }
 
   const summary = { total: checks.length, pass: 0, warn: 0, fail: 0 };
@@ -545,6 +578,10 @@ export async function verifyUrl(url = DEFAULT_URL, options = {}) {
         if (viewport.name === "desktop" && reference.found) {
           tokens = await page.evaluate(`${coreSource}\n;extractDesignTokens();`).catch(() => null);
         }
+        let screenshot = null;
+        if (options.diffDir) {
+          screenshot = await page.screenshot({ fullPage: false }).catch(() => null);
+        }
 
         viewports.push({
           name: viewport.name,
@@ -552,6 +589,7 @@ export async function verifyUrl(url = DEFAULT_URL, options = {}) {
           runtime: { consoleErrors, pageErrors },
           layout,
           tokens,
+          screenshot,
         });
       } finally {
         await context.close().catch(() => {});
@@ -561,14 +599,47 @@ export async function verifyUrl(url = DEFAULT_URL, options = {}) {
     await browser.close().catch(() => {});
   }
 
+  const visualDiffs = [];
+  if (options.diffDir) {
+    const diffOutDir = outDir || path.resolve(options.diffDir);
+    await mkdir(diffOutDir, { recursive: true });
+    for (const vp of viewports) {
+      const refPngPath = path.resolve(options.diffDir, `${vp.name}.png`);
+      if (!vp.screenshot) {
+        visualDiffs.push({ name: vp.name, error: "local screenshot capture failed" });
+        continue;
+      }
+      try {
+        const refBuf = await readFile(refPngPath);
+        const diff = comparePngBuffers(refBuf, vp.screenshot);
+        const diffPath = path.join(diffOutDir, `diff-${vp.name}.png`);
+        await writeFile(diffPath, diff.diffPng);
+        visualDiffs.push({
+          name: vp.name,
+          similarityPct: diff.similarityPct,
+          mismatchPct: diff.mismatchPct,
+          worstBand: diff.worstBand,
+          diffPath,
+        });
+      } catch (err) {
+        visualDiffs.push({
+          name: vp.name,
+          error: `reference screenshot missing or unreadable (${refPngPath}): ${err?.message || err}`,
+        });
+      }
+    }
+  }
+
   const report = evaluateAudit({
     url: targetUrl,
     httpStatus,
-    viewports,
+    viewports: viewports.map(({ screenshot: _s, ...rest }) => rest),
     referenceTokens: reference.found ? reference.tokens : null,
+    visualDiffs: options.diffDir ? visualDiffs : undefined,
   });
   report.tokensPath = tokensPath;
   report.referenceFound = reference.found;
+  if (options.diffDir) report.visualDiffs = visualDiffs;
 
   if (outDir) {
     await mkdir(outDir, { recursive: true });
@@ -587,7 +658,7 @@ export async function verifyUrl(url = DEFAULT_URL, options = {}) {
  * ------------------------------------------------------------------ */
 
 function parseCliArgs(argv) {
-  const args = { url: null, tokensPath: null, timeout: DEFAULT_TIMEOUT, outDir: null };
+  const args = { url: null, tokensPath: null, timeout: DEFAULT_TIMEOUT, outDir: null, diffDir: null };
   const positionals = [];
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
@@ -597,6 +668,13 @@ function parseCliArgs(argv) {
       args.timeout = Number(argv[++i]) || args.timeout;
     } else if (arg === "--out" || arg === "-o") {
       args.outDir = argv[++i] || null;
+    } else if (arg === "--diff") {
+      const next = argv[i + 1];
+      if (next && !next.startsWith("-")) {
+        args.diffDir = argv[++i];
+      } else {
+        args.diffDir = true;
+      }
     } else if (arg === "--help" || arg === "-h") {
       args.help = true;
     } else if (!arg.startsWith("-")) {
@@ -604,13 +682,16 @@ function parseCliArgs(argv) {
     }
   }
   args.url = positionals[0] || DEFAULT_URL;
+  if (args.diffDir === true) {
+    args.diffDir = path.dirname(args.tokensPath || DEFAULT_TOKENS_PATH);
+  }
   return args;
 }
 
 function printHelp() {
   console.log(
     [
-      "Usage: frontend-builder verify [url] [--tokens <path>] [--timeout <ms>]",
+      "Usage: frontend-builder verify [url] [--tokens <path>] [--diff [dir]] [--timeout <ms>]",
       "",
       "Audits a running app (default http://localhost:3000) at desktop 1440x900",
       "and mobile 390x844 for:",
@@ -618,6 +699,7 @@ function printHelp() {
       "  - Layout health: horizontal overflow + broken images",
       "  - Design fidelity vs reference tokens (canvas, accent, textPrimary,",
       "    h1.fontSize, textPrimary/canvas contrast >= 3.0)",
+      "  - Visual pixel diff (--diff [dir], defaults to tokens dir; writes diff-*.png)",
       "",
       "--tokens <path> defaults to .frontend-builder/reference-tokens.json.",
       "Exits non-zero when any FAIL check is reported.",
@@ -635,6 +717,7 @@ async function main() {
     const report = await verifyUrl(args.url, {
       tokensPath: args.tokensPath || undefined,
       outDir: args.outDir || undefined,
+      diffDir: args.diffDir || undefined,
       timeout: args.timeout,
       log: (message) => console.log(`[verify] ${message}`),
     });

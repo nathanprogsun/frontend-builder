@@ -374,6 +374,7 @@ async function captureViewport(browser, coreSource, url, viewport, timeout, opti
     deviceScaleFactor: 1,
     isMobile: viewport.name === "mobile",
     hasTouch: viewport.name === "mobile",
+    colorScheme: options.colorScheme || "light",
   });
   const page = await context.newPage();
   page.on("dialog", (dialog) => dialog.dismiss().catch(() => {}));
@@ -423,17 +424,125 @@ async function captureViewport(browser, coreSource, url, viewport, timeout, opti
         viewport
       ).catch(() => []);
     }
-    return { tokens, screenshot, sectionFiles };
+
+    let assetRecords = [];
+    let assetFiles = [];
+    if (viewport.name === "desktop" && options.assetsDir) {
+      const downloaded = await downloadPageAssets(page, options.assetsDir).catch(() => ({
+        records: [],
+        files: [],
+      }));
+      assetRecords = downloaded.records;
+      assetFiles = downloaded.files;
+    }
+
+    return { tokens, screenshot, sectionFiles, assetRecords, assetFiles };
   } finally {
     await context.close().catch(() => {});
   }
+}
+
+const MAX_ASSETS = 20;
+const MAX_ASSET_BYTES = 512 * 1024;
+
+function sanitizeAssetSlug(rawUrl, fallbackIdx) {
+  try {
+    const u = new URL(rawUrl);
+    const base = path.basename(u.pathname || "") || `asset-${fallbackIdx}`;
+    const extMatch = base.match(/\.([a-z0-9]{2,5})$/i);
+    const ext = extMatch ? extMatch[1].toLowerCase() : "png";
+    const stem = base
+      .replace(/\.[a-z0-9]{2,5}$/i, "")
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, "-")
+      .replace(/^-|-$/g, "")
+      .slice(0, 32) || "asset";
+    return `${String(fallbackIdx).padStart(2, "0")}-${stem}.${ext}`;
+  } catch {
+    return `${String(fallbackIdx).padStart(2, "0")}-asset.png`;
+  }
+}
+
+async function downloadPageAssets(page, assetsDir) {
+  const candidates = await page.evaluate((limit) => {
+    const seen = new Set();
+    const out = [];
+    const pushUrl = (url, kind, width, height) => {
+      if (!url || typeof url !== "string") return;
+      if (!/^https?:\/\//i.test(url)) return;
+      if (seen.has(url)) return;
+      seen.add(url);
+      out.push({ url, kind, width: Math.round(width || 0), height: Math.round(height || 0) });
+    };
+
+    for (const img of document.querySelectorAll("img")) {
+      if (out.length >= limit) break;
+      const rect = img.getBoundingClientRect();
+      if (rect.width < 24 || rect.height < 24) continue;
+      const src = img.currentSrc || img.getAttribute("src");
+      pushUrl(src, "image", rect.width, rect.height);
+    }
+
+    for (const el of document.querySelectorAll("section, header, div")) {
+      if (out.length >= limit) break;
+      let bg = "";
+      try {
+        bg = window.getComputedStyle(el).backgroundImage || "";
+      } catch {
+        continue;
+      }
+      const match = bg.match(/url\(["']?(https?:\/\/[^"')]+)["']?\)/i);
+      if (!match) continue;
+      const rect = el.getBoundingClientRect();
+      if (rect.width < 40 || rect.height < 40) continue;
+      pushUrl(match[1], "background", rect.width, rect.height);
+    }
+    return out.slice(0, limit);
+  }, MAX_ASSETS);
+
+  if (!candidates.length) return { records: [], files: [] };
+  await mkdir(assetsDir, { recursive: true });
+  const records = [];
+  const files = [];
+
+  for (let i = 0; i < candidates.length; i++) {
+    const item = candidates[i];
+    try {
+      const ctrl = new AbortController();
+      const timer = setTimeout(() => ctrl.abort(), 5000);
+      let res;
+      try {
+        res = await fetch(item.url, { signal: ctrl.signal });
+      } finally {
+        clearTimeout(timer);
+      }
+      if (!res || !res.ok) continue;
+      const buf = Buffer.from(await res.arrayBuffer());
+      if (!buf.length || buf.length > MAX_ASSET_BYTES) continue;
+      const fileName = sanitizeAssetSlug(item.url, records.length + 1);
+      const outPath = path.join(assetsDir, fileName);
+      await writeFile(outPath, buf);
+      files.push(outPath);
+      records.push({
+        localPath: `assets/${fileName}`,
+        kind: item.kind,
+        width: item.width,
+        height: item.height,
+        bytes: buf.length,
+        url: item.url,
+      });
+    } catch {
+      // skip unreachable or timed-out asset
+    }
+  }
+  return { records, files };
 }
 
 /**
  * Extract design tokens and first-screen screenshots for a URL.
  *
  * @param {string} url
- * @param {{ outDir?: string, timeout?: number, log?: (msg: string) => void }} [options]
+ * @param {{ outDir?: string, timeout?: number, assets?: boolean, noDark?: boolean, log?: (msg: string) => void }} [options]
  * @returns {Promise<{ tokens: object, outputDir: string, files: string[] }>}
  */
 export async function extractWithPlaywright(url, options = {}) {
@@ -449,12 +558,31 @@ export async function extractWithPlaywright(url, options = {}) {
   const browser = await launchBrowser(chromium);
   const results = {};
   const sectionsDir = path.join(outDir, "sections");
+  const assetsDir = options.assets ? path.join(outDir, "assets") : null;
+  let darkColors = null;
   try {
     for (const viewport of VIEWPORTS) {
       log(`Capturing ${viewport.name} (${viewport.width}x${viewport.height})...`);
       results[viewport.name] = await captureViewport(browser, coreSource, url, viewport, timeout, {
         sectionsDir: viewport.name === "desktop" ? sectionsDir : null,
+        assetsDir: viewport.name === "desktop" ? assetsDir : null,
+        colorScheme: "light",
       });
+    }
+    if (!options.noDark) {
+      log("Checking dark mode tokens (prefers-color-scheme: dark)...");
+      const darkResult = await captureViewport(browser, coreSource, url, VIEWPORTS[0], timeout, {
+        colorScheme: "dark",
+      }).catch(() => null);
+      if (
+        darkResult &&
+        darkResult.tokens &&
+        darkResult.tokens.colors &&
+        darkResult.tokens.colors.canvas &&
+        darkResult.tokens.colors.canvas !== results.desktop.tokens.colors?.canvas
+      ) {
+        darkColors = darkResult.tokens.colors;
+      }
     }
   } finally {
     await browser.close().catch(() => {});
@@ -462,7 +590,12 @@ export async function extractWithPlaywright(url, options = {}) {
 
   // The reference token document uses the desktop viewport; screenshots cover both.
   const tokens = results.desktop.tokens;
+  if (darkColors) tokens.darkColors = darkColors;
+  if (results.desktop.assetRecords && results.desktop.assetRecords.length) {
+    tokens.assets = results.desktop.assetRecords;
+  }
   const sectionFiles = results.desktop.sectionFiles || [];
+  const assetFiles = results.desktop.assetFiles || [];
   const desktopShot = path.join(outDir, "desktop.png");
   const mobileShot = path.join(outDir, "mobile.png");
   const tokensPath = path.join(outDir, "reference-tokens.json");
@@ -479,12 +612,21 @@ export async function extractWithPlaywright(url, options = {}) {
     tokens,
     outputDir: outDir,
     sectionFiles,
-    files: [tokensPath, themeCssPath, designMdPath, desktopShot, mobileShot, ...sectionFiles],
+    assetFiles,
+    files: [
+      tokensPath,
+      themeCssPath,
+      designMdPath,
+      desktopShot,
+      mobileShot,
+      ...sectionFiles,
+      ...assetFiles,
+    ],
   };
 }
 
 function parseCliArgs(argv) {
-  const args = { url: null, outDir: null, timeout: 45000 };
+  const args = { url: null, outDir: null, timeout: 45000, assets: false, noDark: false };
   const positionals = [];
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
@@ -492,6 +634,10 @@ function parseCliArgs(argv) {
       args.outDir = argv[++i];
     } else if (arg === "--timeout") {
       args.timeout = Number(argv[++i]) || args.timeout;
+    } else if (arg === "--assets") {
+      args.assets = true;
+    } else if (arg === "--no-dark") {
+      args.noDark = true;
     } else if (arg === "--help" || arg === "-h") {
       args.help = true;
     } else if (!arg.startsWith("-")) {
@@ -507,16 +653,17 @@ function parseCliArgs(argv) {
 function printHelp() {
   console.log(
     [
-      "Usage: frontend-builder extract <url> [outputDir] [--out <dir>] [--timeout <ms>]",
+      "Usage: frontend-builder extract <url> [outputDir] [--out <dir>] [--assets] [--no-dark] [--timeout <ms>]",
       "",
-      "Extracts real design tokens from a public website using Playwright",
-      "(reuses local Google Chrome when available) and saves:",
+      "Extracts real design tokens (including paired dark-mode tokens) from a public website",
+      "using Playwright (reuses local Google Chrome when available) and saves:",
       "  <out>/reference-tokens.json",
-      "  <out>/shadcn-theme.css  (Tailwind v4 @theme inline + :root variables)",
+      "  <out>/shadcn-theme.css  (Tailwind v4 @theme inline + :root + .dark variables)",
       "  <out>/DESIGN.md         (design system brief for coding agents)",
-      "  <out>/desktop.png   (1440x900)",
-      "  <out>/mobile.png    (390x844)",
+      "  <out>/desktop.png       (1440x900)",
+      "  <out>/mobile.png        (390x844)",
       "  <out>/sections/NN-*.png (up to 8 per-section screenshots, desktop)",
+      "  <out>/assets/*          (when --assets is passed: up to 20 images <= 512KB)",
       "",
       "outputDir defaults to .frontend-builder (a second positional argument or --out overrides it).",
     ].join("\n")
@@ -534,6 +681,8 @@ async function main() {
     const result = await extractWithPlaywright(args.url, {
       outDir: args.outDir,
       timeout: args.timeout,
+      assets: args.assets,
+      noDark: args.noDark,
       log: (message) => console.log(`[extract] ${message}`),
     });
     console.log("");

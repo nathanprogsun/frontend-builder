@@ -88,7 +88,7 @@ Vite + React project, work in place instead.
 **Fallback — CLI + Playwright (also the token path in Antigravity).** If the host has no built-in browser, or the built-in browser cannot inject scripts (Antigravity):
 
 ```bash
-npx github:nathanprogsun/frontend-builder extract <url> [outputDir]
+npx github:nathanprogsun/frontend-builder extract <url> [outputDir] [--assets] [--no-dark]
 ```
 
 This writes `.frontend-builder/reference-tokens.json`, `.frontend-builder/shadcn-theme.css` (Tailwind v4 `@theme inline` + `:root` variables with WCAG-picked foregrounds), `.frontend-builder/DESIGN.md` (palette, typography, shape/spacing, motion tokens, interactions, landmarks, section breakdown, iconography, do's & don'ts), `.frontend-builder/desktop.png`, `.frontend-builder/mobile.png`, and up to 8 per-section desktop screenshots in `.frontend-builder/sections/NN-*.png` (pass a second positional `outputDir` or `--out <dir>` to write elsewhere). Playwright is optional: if it is missing, the command prints `npm install -D playwright` (it reuses local Google Chrome first, so no Chromium download is usually needed). If a captcha / Cloudflare challenge is detected, the runner aborts — **never attempt to bypass it**; ask the user to open the URL in a visible browser and share a screenshot or tokens, or to run token extraction in the host browser.
@@ -234,7 +234,7 @@ npx github:nathanprogsun/frontend-builder verify [url]
 ```
 
 - `url` defaults to `http://localhost:3000`.
-- Options: `--tokens <path>` (reference tokens, default `.frontend-builder/reference-tokens.json`), `--timeout <ms>` (default `45000`).
+- Options: `--tokens <path>` (reference tokens, default `.frontend-builder/reference-tokens.json`), `--diff [dir]` (pixel/region diff against `desktop.png` & `mobile.png`, writes `diff-*.png`), `--timeout <ms>` (default `45000`).
 - Inspects desktop `1440×900` and mobile `390×844` and reports PASS / WARN / FAIL items:
   - **Runtime health:** `console.error` and uncaught `pageerror` counts + messages.
   - **Layout health:** horizontal overflow (`scrollWidth > innerWidth` + `overflowPx`) and broken images (`img.complete && img.naturalWidth === 0`).
