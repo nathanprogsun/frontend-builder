@@ -375,7 +375,7 @@ test("README documents the ultra-minimal zero-server workflow", () => {
   const readme = readFileSync(path.join(ROOT, "README.md"), "utf8");
   assert.match(readme, /zero-server/i);
   assert.match(readme, /zero-intrusion/i);
-  assert.match(readme, /npx github:nathanprogsun\/frontend-builder create/);
+  assert.match(readme, /npx github:nathanprogsun\/frontend-builder install-skill/);
   assert.match(readme, /npx github:nathanprogsun\/frontend-builder setup/);
   assert.match(readme, /npm install -g github:nathanprogsun\/frontend-builder/);
   assert.match(readme, /npx skills add nathanprogsun\/frontend-builder/);
