@@ -49,25 +49,45 @@ then invoke `frontend-builder <command>`.
 
 ## Quick start
 
-### 1. Install the Agent Skill
+### 1. Install the Agent Skill + Plugin
 
 ```bash
 npx github:nathanprogsun/frontend-builder install-skill
 ```
 
-Choose your host and scope (project or global). It copies `skill/` and
-`extractor/` into the host's standard skills directory. Restart the agent, then
-ask:
+Installs a **single canonical copy** into `.agents/skills/frontend-builder` (or
+`~/.agents/skills/frontend-builder` with `--scope global`) and creates
+**symlinks** for **Claude Code** (`.claude/skills/frontend-builder`),
+**Cursor** (`.cursor/skills/frontend-builder`), and **Antigravity**, while
+**Codex** reads `.agents/skills/` directly. Non-interactive default (`--yes`)
+installs for all hosts at project scope.
+
+In **Claude Code**, the installed folder also acts as a **Plugin** exposing 5
+modular, on-demand sub-skills (progressive disclosure — only loaded when
+needed):
+
+- `frontend-builder:create` — scaffold clean Next.js + shadcn/ui project
+- `frontend-builder:extract` — extract tokens, `.dark` theme, sections & `--assets`
+- `frontend-builder:build` — Spec-Then-Build layered implementation
+- `frontend-builder:edit` — zero-drift CopyDom / `@Quote` surgical edits
+- `frontend-builder:verify` — automated audit gate + `--diff` pixel comparison
+
+Restart the agent, then ask:
 
 > "Use frontend-builder to build a landing page for …"
 
-Alternative (repository-native install):
+Alternative install paths:
 
 ```bash
+# Claude Code marketplace plugin install
+/plugin install frontend-builder --marketplace nathanprogsun/frontend-builder
+
+# Repository-native skill install
 npx skills add nathanprogsun/frontend-builder
 ```
 
-The repo ships `skills.sh.json` pointing at `./skill`, so both install paths work.
+The repo ships `.claude-plugin/plugin.json` + `marketplace.json` and
+`skills.sh.json` pointing at `./skill`, so all install paths work.
 
 ### 2. Create a project (0 → 1)
 
@@ -253,7 +273,7 @@ A Manifest V3 overlay with a Shadow DOM UI that works on any `http(s)://` page:
 - **Area** — drag a rectangle to annotate multiple elements
 - **Hide markers** — show/hide numbered annotation badges (1, 2, …)
 - **Capture screenshot** — camera button crops the selected/last-annotated element (or the viewport) and copies the PNG to the clipboard, falling back to downloading `copydom-capture.png`; images are never embedded in Markdown
-- **Copy Markdown** — copy all annotations as structured Markdown (appends a `## Recent Console / Runtime Errors` section when the page logged errors while the overlay was active)
+- **Copy Markdown** — copy all annotations as structured Markdown with framework-filtered React/Vue component stacks, dev Source-Map file/line resolution, list `Key` hints, `Tailwind Hints`, and a `## Recent Console / Runtime Errors` section when errors occurred while active
 - **Clear all** — remove annotations for the current page (and clear captured runtime errors)
 - **Close** — deactivate until the icon is clicked again
 
@@ -269,7 +289,7 @@ in `chrome.storage.local`. Full details and troubleshooting are in
 | --- | --- | --- |
 | `frontend-builder create <dir>` | Copy the embedded Next.js template, rename the package, install dependencies | `--pm npm\|pnpm\|yarn\|bun`, `--no-install` |
 | `frontend-builder setup` | Read-only guide: prints the `extends/` Chrome extension path + load steps and skill install command; never modifies project files | `--dir <path>` |
-| `frontend-builder install-skill` | Interactive host + scope selection; copies skill + extractor | `--host` (alias `--target`) `claude-code\|codex\|cursor\|antigravity\|all`, `--scope project\|global`, `--dir <path>`, `--force`, `--yes` |
+| `frontend-builder install-skill` | Install canonical `.agents/skills/frontend-builder` + symlinks for Claude Code, Cursor & Antigravity | `--host` (alias `--target`) `claude-code\|codex\|cursor\|antigravity\|all`, `--scope project\|global`, `--dir <path>`, `--force`, `--yes` |
 | `frontend-builder extract <url> [outputDir]` | Playwright fallback: extract tokens (light + `.dark`), screenshots & optional assets | `[outputDir]` or `--out <dir>` (default `.frontend-builder`), `--assets`, `--no-dark`, `--timeout <ms>` |
 | `frontend-builder verify [url]` | Audit a running app (default `http://localhost:3000`): runtime errors, horizontal overflow, broken images, design-token fidelity & pixel diff at `1440×900` + `390×844` | `--tokens <path>` (default `.frontend-builder/reference-tokens.json`), `--diff [dir]`, `--timeout <ms>` |
 | `frontend-builder doctor` | Check Node, project (Next.js/Vite), host skill, Chrome extension directory (`extends/manifest.json`), Chrome, optional Playwright | `--dir <path>` |
@@ -315,20 +335,25 @@ frontend-builder/
 ├── LICENSE                      # MIT
 ├── README.md
 ├── skills.sh.json               # lets `npx skills add nathanprogsun/frontend-builder` find ./skill
+├── .claude-plugin/
+│   ├── plugin.json              # Claude Code plugin manifest (exposes frontend-builder:* sub-skills)
+│   └── marketplace.json         # `/plugin install frontend-builder --marketplace nathanprogsun/frontend-builder`
 ├── bin/
 │   └── cli.mjs                  # create / setup / install-skill / extract / verify / doctor
+├── skills/                      # modular on-demand sub-skills (create / extract / build / edit / verify)
 ├── skill/
-│   ├── SKILL.md                 # 0→1 build + zero-drift visual edit workflow
+│   ├── SKILL.md                 # unified 0→1 build + zero-drift visual edit workflow
 │   ├── references/
 │   │   ├── nextjs-rules.md
 │   │   └── edit-constraints.md
 │   └── extractor/               # synced copy so `npx skills add` installs a self-contained skill
 ├── extractor/
 │   ├── token-extractor-core.js  # zero-dependency browser-side extractor
-│   ├── formatters.mjs           # deterministic shadcn-theme.css + DESIGN.md formatters
-│   ├── playwright-runner.mjs    # optional fallback (local Chrome first)
-│   └── verify-runner.mjs        # `verify` audit: runtime, layout, design fidelity
-├── extends/                     # zero-server MV3 Chrome extension (load unpacked)
+│   ├── formatters.mjs           # deterministic shadcn-theme.css (.root + .dark) + DESIGN.md formatters
+│   ├── playwright-runner.mjs    # optional fallback (local Chrome first, --assets & dark mode)
+│   ├── png-diff.mjs             # zero-dependency PNG pixel & 4-band region diff
+│   └── verify-runner.mjs        # `verify` audit: runtime, layout, design fidelity & --diff
+├── extends/                     # zero-server MV3 Chrome extension (CopyDom, load unpacked)
 │   ├── manifest.json
 │   ├── background.js
 │   ├── probe-main.js
