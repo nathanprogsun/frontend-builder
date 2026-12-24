@@ -7,6 +7,8 @@ Install once in **Claude Code**, **Codex**, **Cursor**, or **Antigravity**, then
 - **Canonical `.agents/skills` install** with automatic symlinks for Claude Code, Cursor, and Antigravity.
 - **On-demand sub-skills** (`frontend-builder:create`, `extract`, `build`, `edit`, `verify`) loaded only when needed.
 
+![frontend-builder demo](./assets/demo.gif)
+
 ---
 
 ## 1. Install for your AI Agent

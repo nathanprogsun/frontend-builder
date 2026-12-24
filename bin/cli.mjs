@@ -383,23 +383,31 @@ function resolveDestinations(hostKeys, scope, projectDir) {
   return destinations;
 }
 
+const SUB_SKILLS = ["create", "extract", "build", "edit", "verify"];
+
 async function copySkillTo(dest) {
-  const skillSrc = path.join(PACKAGE_ROOT, "skill");
+  const rootSkillMd = path.join(PACKAGE_ROOT, "SKILL.md");
+  const skillsSrc = path.join(PACKAGE_ROOT, "skills");
   const extractorSrc = path.join(PACKAGE_ROOT, "extractor");
   const pluginSrc = path.join(PACKAGE_ROOT, ".claude-plugin");
-  const subSkillsSrc = path.join(PACKAGE_ROOT, "skills");
-  if (!existsSync(path.join(skillSrc, "SKILL.md"))) {
-    throw new Error(`Skill source is missing at ${skillSrc}`);
+  if (!existsSync(rootSkillMd)) {
+    throw new Error(`Skill source is missing at ${rootSkillMd}`);
   }
   await mkdir(path.dirname(dest), { recursive: true });
   await rm(dest, { recursive: true, force: true });
-  await cp(skillSrc, dest, { recursive: true, force: true });
+  await cp(rootSkillMd, path.join(dest, "SKILL.md"), { force: true });
+  await cp(path.join(skillsSrc, "references"), path.join(dest, "references"), {
+    recursive: true,
+    force: true,
+  });
+  for (const sub of SUB_SKILLS) {
+    const src = path.join(skillsSrc, sub);
+    if (!existsSync(src)) continue;
+    await cp(src, path.join(dest, "skills", sub), { recursive: true, force: true });
+  }
   await cp(extractorSrc, path.join(dest, "extractor"), { recursive: true, force: true });
   if (existsSync(pluginSrc)) {
     await cp(pluginSrc, path.join(dest, ".claude-plugin"), { recursive: true, force: true });
-  }
-  if (existsSync(subSkillsSrc)) {
-    await cp(subSkillsSrc, path.join(dest, "skills"), { recursive: true, force: true });
   }
 }
 

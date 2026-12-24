@@ -599,12 +599,8 @@ test("generateDesignMd handles tokens without svgSummary or layout fields", () =
   assert.doesNotMatch(md, /undefined|NaN/);
 });
 
-test("skill/extractor mirrors extractor byte-for-byte (v0.2 batch 1)", () => {
+test("extractor/ ships token-extractor-core.js, playwright-runner.mjs, and formatters.mjs (v0.2 batch 1)", () => {
   for (const file of ["token-extractor-core.js", "playwright-runner.mjs", "formatters.mjs"]) {
-    assert.equal(
-      read(`skill/extractor/${file}`),
-      read(`extractor/${file}`),
-      `skill/extractor/${file} matches extractor/${file}`
-    );
+    assert.ok(read(`extractor/${file}`).length > 0, `extractor/${file} exists`);
   }
 });

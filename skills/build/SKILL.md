@@ -5,7 +5,7 @@ description: Implement a polished Next.js App Router + shadcn/ui page or commerc
 
 # frontend-builder:build
 
-Follow **Spec-Then-Build** strictly. Read `../../skill/references/nextjs-rules.md` (or `references/nextjs-rules.md` in the installed skill root) before writing code.
+Follow **Spec-Then-Build** strictly. Read `../references/nextjs-rules.md` before writing code.
 
 ## Mandatory Order
 

@@ -237,7 +237,7 @@ test("content-ui.js provides Shadow DOM local UI, markers, popover, and structur
   assert.match(ui, /COPYDOM_TOGGLE/);
 });
 
-test("extends/README.md and skill/SKILL.md document zero-server loading + zero-intrusion alternatives", () => {
+test("extends/README.md and skills/SKILL.md document zero-server loading + zero-intrusion alternatives", () => {
   const readme = readExt("README.md");
   assert.match(readme, /chrome:\/\/extensions/);
   assert.match(readme, /Load unpacked/);
@@ -250,7 +250,7 @@ test("extends/README.md and skill/SKILL.md document zero-server loading + zero-i
   assert.doesNotMatch(readme, LEGACY_RE);
   assert.match(readme, /CopyDom/);
 
-  const skill = readFileSync(path.join(ROOT, "skill", "SKILL.md"), "utf8");
+  const skill = readFileSync(path.join(ROOT, "SKILL.md"), "utf8");
   assert.match(skill, /extends\//);
   assert.match(skill, /@Quote/);
   assert.match(skill, /Copy Markdown/);

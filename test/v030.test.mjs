@@ -109,12 +109,7 @@ test("generateShadcnThemeCss emits paired .dark block and generateDesignMd rende
   assert.match(md, /assets\/01-hero\.webp/);
 });
 
-test("skill/extractor mirrors extractor byte-for-byte including png-diff.mjs", () => {
+test("extractor/ includes png-diff.mjs", () => {
   const files = fs.readdirSync(path.join(ROOT, "extractor"));
   assert.ok(files.includes("png-diff.mjs"));
-  for (const file of files) {
-    const src = fs.readFileSync(path.join(ROOT, "extractor", file));
-    const copy = fs.readFileSync(path.join(ROOT, "skill/extractor", file));
-    assert.ok(src.equals(copy), `skill/extractor/${file} matches extractor/${file}`);
-  }
 });

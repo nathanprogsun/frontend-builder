@@ -591,23 +591,19 @@ test("verify-runner reuses playwright-runner and CLI --help documents verify + 0
   assert.equal(invalid.status, 1);
   assert.match(invalid.stderr, /Invalid URL/);
 
-  const docs = read("skill/SKILL.md");
+  const docs = read("SKILL.md");
   assert.match(docs, /## Phase 3 — Verification Gate/);
   assert.match(docs, /frontend-builder verify \[url\]/);
   assert.match(read("README.md"), /frontend-builder verify \[url\]/);
 });
 
-test("skill/extractor mirrors extractor byte-for-byte including verify-runner.mjs", () => {
+test("extractor/ ships verify-runner.mjs alongside the other runners", () => {
   for (const file of [
     "token-extractor-core.js",
     "playwright-runner.mjs",
     "formatters.mjs",
     "verify-runner.mjs",
   ]) {
-    assert.equal(
-      read(`skill/extractor/${file}`),
-      read(`extractor/${file}`),
-      `skill/extractor/${file} matches extractor/${file}`
-    );
+    assert.ok(read(`extractor/${file}`).length > 0, `extractor/${file} exists`);
   }
 });

@@ -17,7 +17,7 @@
   },
   "files": [
     "bin/",
-    "skill/",
+    "SKILL.md",
     "skills/",
     ".claude-plugin/",
     "extractor/",

@@ -496,13 +496,9 @@ test("extends/content-ui.js has screenshot button, capture/crop flow, runtime er
   assert.doesNotMatch(buildMarkdownSource, /dataUrl/);
 });
 
-test("skill/extractor mirrors extractor byte-for-byte including formatters.mjs", () => {
+test("extractor/ contains formatters.mjs and the Playwright runner wires it in", () => {
   for (const file of ["token-extractor-core.js", "playwright-runner.mjs", "formatters.mjs"]) {
-    assert.equal(
-      read(`skill/extractor/${file}`),
-      read(`extractor/${file}`),
-      `skill/extractor/${file} matches extractor/${file}`
-    );
+    assert.ok(read(`extractor/${file}`).length > 0, `extractor/${file} exists`);
   }
   const runner = read("extractor/playwright-runner.mjs");
   assert.match(runner, /generateShadcnThemeCss/);
@@ -512,7 +508,7 @@ test("skill/extractor mirrors extractor byte-for-byte including formatters.mjs",
 });
 
 test("docs mention shortcut, screenshot button, runtime errors, DESIGN.md, shadcn-theme.css, motion tokens", () => {
-  const skill = read("skill/SKILL.md");
+  const skill = read("SKILL.md");
   assert.match(skill, /DESIGN\.md/);
   assert.match(skill, /shadcn-theme\.css/);
   assert.match(skill, /app\/globals\.css/);

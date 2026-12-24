@@ -5,7 +5,7 @@ description: Apply zero-drift surgical visual edits from structured Markdown pas
 
 # frontend-builder:edit
 
-Apply minimal, zero-drift edits from structured visual feedback. Read `../../skill/references/edit-constraints.md` (or `references/edit-constraints.md` in the installed skill root) before editing.
+Apply minimal, zero-drift edits from structured visual feedback. Read `../references/edit-constraints.md` before editing.
 
 ## Workflow
 

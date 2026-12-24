@@ -61,7 +61,7 @@ test("package.json matches the zero-server package contract and ships extends/",
   assert.equal(pkg.bin["frontend-builder"], "./bin/cli.mjs");
   assert.deepEqual(pkg.files, [
     "bin/",
-    "skill/",
+    "SKILL.md",
     "skills/",
     ".claude-plugin/",
     "extractor/",
@@ -81,7 +81,7 @@ test("package.json matches the zero-server package contract and ships extends/",
   assert.ok((statSync(CLI).mode & 0o111) !== 0, "cli is executable");
 });
 
-test("skill/ is self-contained, zero-server, and extractor copies stay in sync", () => {
+test("skills/ is self-contained and zero-server; extractor/ is the single source of truth", () => {
   const files = [
     "token-extractor-core.js",
     "playwright-runner.mjs",
@@ -89,20 +89,13 @@ test("skill/ is self-contained, zero-server, and extractor copies stay in sync",
     "verify-runner.mjs",
   ];
   for (const file of files) {
-    const rootFile = path.join(ROOT, "extractor", file);
-    const skillFile = path.join(ROOT, "skill", "extractor", file);
-    assert.ok(existsSync(rootFile), `extractor/${file} exists`);
-    assert.ok(existsSync(skillFile), `skill/extractor/${file} exists`);
-    assert.equal(
-      readFileSync(rootFile, "utf8"),
-      readFileSync(skillFile, "utf8"),
-      `skill/extractor/${file} must match extractor/${file}`
-    );
+    assert.ok(existsSync(path.join(ROOT, "extractor", file)), `extractor/${file} exists`);
   }
-  assert.ok(existsSync(path.join(ROOT, "skill", "SKILL.md")));
-  assert.ok(existsSync(path.join(ROOT, "skill", "references", "nextjs-rules.md")));
-  assert.ok(existsSync(path.join(ROOT, "skill", "references", "edit-constraints.md")));
-  const skill = readFileSync(path.join(ROOT, "skill", "SKILL.md"), "utf8");
+  assert.ok(!existsSync(path.join(ROOT, "skill")), "legacy skill/ directory is removed");
+  assert.ok(existsSync(path.join(ROOT, "SKILL.md")));
+  assert.ok(existsSync(path.join(ROOT, "skills", "references", "nextjs-rules.md")));
+  assert.ok(existsSync(path.join(ROOT, "skills", "references", "edit-constraints.md")));
+  const skill = readFileSync(path.join(ROOT, "SKILL.md"), "utf8");
   assert.match(skill, /^---\nname: frontend-builder\ndescription: /);
   assert.match(skill, /0 → 1 build/i);
   assert.match(skill, /Zero-Drift Visual Edits/);
@@ -118,7 +111,7 @@ test("skill/ is self-contained, zero-server, and extractor copies stay in sync",
   assert.doesNotMatch(skill, LEGACY_RE);
 
   for (const ref of ["nextjs-rules.md", "edit-constraints.md"]) {
-    const content = readFileSync(path.join(ROOT, "skill", "references", ref), "utf8");
+    const content = readFileSync(path.join(ROOT, "skills", "references", ref), "utf8");
     assert.doesNotMatch(content, LEGACY_DEV_RE);
     assert.doesNotMatch(content, LEGACY_RE);
     assert.doesNotMatch(content, /localhost:4747|4747/i);
@@ -361,7 +354,7 @@ test("doctor checks Node, project, skill, Chrome extension path, Chrome, optiona
 });
 
 test("skill documentation covers host-specific browser constraints and CLI options", () => {
-  const skill = readFileSync(path.join(ROOT, "skill", "SKILL.md"), "utf8");
+  const skill = readFileSync(path.join(ROOT, "SKILL.md"), "utf8");
   assert.match(skill, /Antigravity/);
   assert.match(skill, /page\.evaluate/);
   assert.match(skill, /npx github:nathanprogsun\/frontend-builder extract <url> \[outputDir\]/);
@@ -396,7 +389,7 @@ test("distribution is GitHub-native with no npm registry or placeholder referenc
     "package.json",
     "README.md",
     "bin/cli.mjs",
-    "skill/SKILL.md",
+    "SKILL.md",
     "extends/README.md",
     "templates/nextjs/README.md",
   ];
