@@ -48,7 +48,7 @@ function runCliResult(args, options = {}) {
 test("package.json matches the zero-server package contract and ships extends/", () => {
   const pkg = JSON.parse(readFileSync(path.join(ROOT, "package.json"), "utf8"));
   assert.equal(pkg.name, "frontend-builder");
-  assert.equal(pkg.version, "0.2.0-alpha.1");
+  assert.match(pkg.version, /^\d+\.\d+\.\d+/);
   assert.equal(pkg.type, "module");
   assert.deepEqual(pkg.repository, {
     type: "git",
@@ -402,8 +402,9 @@ test("distribution is GitHub-native with no npm registry or placeholder referenc
     const content = readFileSync(path.join(ROOT, rel), "utf8");
     assert.doesNotMatch(content, /npmjs\.com|npm publish|registry\.npmjs|<owner>\/frontend-builder/i, `${rel} has no npm registry publish references`);
   }
+  const pkg = JSON.parse(readFileSync(path.join(ROOT, "package.json"), "utf8"));
   const help = runCli(["--help"]);
-  assert.match(help, /v0\.2\.0-alpha\.1/);
+  assert.ok(help.includes(`v${pkg.version}`), `CLI help includes v${pkg.version}`);
   assert.match(help, /npx github:nathanprogsun\/frontend-builder/);
   assert.doesNotMatch(help, /npx frontend-builder|npmjs\.com|npm publish|<owner>/i);
 });

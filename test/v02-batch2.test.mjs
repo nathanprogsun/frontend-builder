@@ -572,10 +572,11 @@ test("verify-runner reuses playwright-runner and CLI --help documents verify + 0
   assert.equal(VERIFY_VIEWPORTS[1].width, 390);
   assert.equal(VERIFY_VIEWPORTS[1].height, 844);
 
+  const pkg = JSON.parse(read("package.json"));
   const help = runCli(["--help"]);
   assert.match(help, /verify \[url\]/);
   assert.match(help, /--tokens/);
-  assert.match(help, /0\.2\.0-alpha\.1/);
+  assert.ok(help.includes(pkg.version), `CLI help includes ${pkg.version}`);
 
   const verifyHelp = runCli(["verify", "--help"]);
   assert.match(verifyHelp, /Usage: frontend-builder verify \[url\]/);

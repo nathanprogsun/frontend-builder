@@ -128,8 +128,60 @@
     "StrictMode",
     "Profiler",
     "Anonymous",
-    "root"
+    "root",
+    "HeadManagerContext",
+    "Root",
+    "ServerRoot",
+    "AppRouter",
+    "RootErrorBoundary",
+    "ErrorBoundary",
+    "ErrorBoundaryHandler",
+    "Router",
+    "NavigationPromisesContext",
+    "PathParamsContext",
+    "PathnameContext",
+    "SearchParamsContext",
+    "GlobalLayoutRouterContext",
+    "AppRouterContext",
+    "LayoutRouterContext",
+    "HotReload",
+    "AppDevOverlayErrorBoundary",
+    "DevRootHTTPAccessFallbackBoundary",
+    "HTTPAccessFallbackBoundary",
+    "HTTPAccessFallbackErrorBoundary",
+    "RedirectBoundary",
+    "RedirectErrorBoundary",
+    "__next_root_layout_boundary__",
+    "SegmentViewNode",
+    "OuterLayoutRouter",
+    "InnerLayoutRouter",
+    "SegmentStateProvider",
+    "TemplateContext",
+    "RenderFromTemplateContext",
+    "ScrollHandler",
+    "InnerScrollHandler",
+    "LoadingBoundary",
+    "NotFoundBoundary",
+    "NotFoundErrorBoundary",
+    "ClientPageRoot",
+    "BailoutToCSR",
+    "ClientSegmentRoot",
+    "MetadataBoundary",
+    "ViewportBoundary",
+    "OutletBoundary",
+    "StaticGenerationSearchParamsBailoutProvider",
+    "AsyncMetadataOutlet",
+    "ServerInsertedHTMLContext",
+    "FocusAndScrollRef"
   ]);
+
+  function isInternalFrameworkName(name) {
+    if (!name) return true;
+    if (SKIP_NAMES.has(name)) return true;
+    if (name.startsWith("__next_")) return true;
+    if (/\.Provider$|\.Consumer$/.test(name)) return true;
+    return false;
+  }
 
   function isElement(value) {
     return value && value.nodeType === 1;
@@ -193,7 +245,7 @@
       name = componentNameFromType(fiber.type);
     }
 
-    if (!name || SKIP_NAMES.has(name)) return null;
+    if (!name || isInternalFrameworkName(name)) return null;
     return name;
   }
 
@@ -209,8 +261,24 @@
     return String(fileName);
   }
 
+  function cleanSourcePath(raw) {
+    if (!raw || typeof raw !== "string") return null;
+    let file = raw.trim();
+    file = file.replace(/^webpack-internal:\/\/\/(?:\([^)]+\)\/)?(?:\.\/)?/, "");
+    file = file.replace(/^turbopack:\/\/\/\[project\]\/(?:\.\/)?/, "");
+    file = file.replace(/^rsc:\/\/\/[^/]+\//, "");
+    file = file.replace(/^https?:\/\/[^/]+\//, "");
+    file = file.replace(/^\.\//, "");
+    return file || null;
+  }
+
+  function isLibraryFrame(file) {
+    if (!file) return true;
+    return /(?:^|\/)node_modules\/|next\/dist\/|react-dom|react\/cjs|scheduler\//.test(file);
+  }
+
   // React 19 dev mode stores an Error stack on fiber._debugStack when
-  // _debugSource is absent. Extract the first "file:line" hint from it.
+  // _debugSource is absent. Prefer the first user-code frame over library/chunk frames.
   function sourceFromDebugStack(fiber) {
     if (!fiber) return null;
     let stack = null;
@@ -221,16 +289,21 @@
     }
     if (typeof stack !== "string" || !stack) return null;
     const frames = stack.split("\n");
+    let fallback = null;
     for (const frame of frames) {
-      const match = frame.match(/(?:\(|at\s+)([^\s()]+?):(\d+)(?::\d+)?\)?\s*$/);
+      const match = frame.match(/(?:\(|at\s+)([^\s()]+?):(\d+)(?::(\d+))?\)?\s*$/);
       if (!match) continue;
-      const file = match[1];
-      if (!file || /^(?:Error|at)$/i.test(file)) continue;
+      const rawFile = match[1];
+      if (!rawFile || /^(?:Error|at)$/i.test(rawFile)) continue;
       const line = match[2];
-      const shortFile = file.replace(/^https?:\/\/[^/]+\//, "");
-      return `${shortFile}:${line}`;
+      const col = match[3];
+      const shortFile = cleanSourcePath(rawFile);
+      if (!shortFile) continue;
+      const formatted = col ? `${shortFile}:${line}:${col}` : `${shortFile}:${line}`;
+      if (!isLibraryFrame(shortFile)) return formatted;
+      if (!fallback) fallback = formatted;
     }
-    return null;
+    return fallback;
   }
 
   function sourceFromFiber(fiber) {
@@ -315,6 +388,7 @@
 
     const names = [];
     let sourceFile = null;
+    let componentKey = null;
     let cursor = found.fiber;
     let guard = 0;
 
@@ -323,6 +397,10 @@
       if (name) {
         // Walk leaf -> root then reverse so the root component comes first.
         if (names[names.length - 1] !== name) names.push(name);
+      }
+      if (!componentKey && cursor.key != null && (typeof cursor.key === "string" || typeof cursor.key === "number")) {
+        const keyStr = String(cursor.key).trim();
+        if (keyStr && !keyStr.startsWith(".")) componentKey = keyStr;
       }
       if (!sourceFile) sourceFile = sourceFromFiber(cursor);
       cursor = cursor.return;
@@ -339,7 +417,8 @@
     return {
       reactComponents: names.length ? names.map((name) => `<${name}>`).join(" ") : null,
       reactComponentNames: names,
-      sourceFile
+      sourceFile,
+      componentKey
     };
   }
 
@@ -408,11 +487,112 @@
     return null;
   }
 
+  const VLQ_CHARS = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+  const sourceMapCache = new Map();
+
+  function decodeVlqSegment(str, indexRef) {
+    let result = 0;
+    let shift = 0;
+    while (indexRef.i < str.length) {
+      const digit = VLQ_CHARS.indexOf(str[indexRef.i++]);
+      if (digit === -1) break;
+      result += (digit & 31) << shift;
+      shift += 5;
+      if ((digit & 32) === 0) break;
+    }
+    const negative = (result & 1) === 1;
+    const value = result >> 1;
+    return negative ? -value : value;
+  }
+
+  function lookupSourceMapPosition(map, targetLine, targetCol) {
+    if (!map || typeof map.mappings !== "string" || !Array.isArray(map.sources)) return null;
+    const lines = map.mappings.split(";");
+    if (targetLine < 1 || targetLine > lines.length) return null;
+    let srcIdx = 0;
+    let srcLine = 0;
+    let srcCol = 0;
+    let best = null;
+
+    for (let lineIdx = 0; lineIdx < targetLine; lineIdx++) {
+      let genCol = 0;
+      const lineStr = lines[lineIdx];
+      if (!lineStr) continue;
+      const segments = lineStr.split(",");
+      for (const seg of segments) {
+        if (!seg) continue;
+        const ref = { i: 0 };
+        genCol += decodeVlqSegment(seg, ref);
+        if (ref.i >= seg.length) continue;
+        srcIdx += decodeVlqSegment(seg, ref);
+        srcLine += decodeVlqSegment(seg, ref);
+        srcCol += decodeVlqSegment(seg, ref);
+        if (ref.i < seg.length) decodeVlqSegment(seg, ref); // name delta
+        if (lineIdx === targetLine - 1) {
+          if (genCol <= targetCol || !best) {
+            best = { source: map.sources[srcIdx], line: srcLine + 1, column: srcCol + 1 };
+          }
+          if (genCol >= targetCol) break;
+        }
+      }
+    }
+    if (!best || !best.source) return null;
+    const cleaned = cleanSourcePath(best.source);
+    return cleaned ? `${cleaned}:${best.line}:${best.column}` : null;
+  }
+
+  async function fetchSourceMap(chunkUrl) {
+    if (sourceMapCache.has(chunkUrl)) return sourceMapCache.get(chunkUrl);
+    const promise = (async () => {
+      try {
+        if (typeof fetch !== "function" || typeof AbortController !== "function") return null;
+        const ctrl = new AbortController();
+        const timer = setTimeout(() => ctrl.abort(), 500);
+        try {
+          const res = await fetch(`${chunkUrl}.map`, { signal: ctrl.signal, credentials: "same-origin" });
+          if (!res || !res.ok) return null;
+          return await res.json();
+        } finally {
+          clearTimeout(timer);
+        }
+      } catch {
+        return null;
+      }
+    })();
+    sourceMapCache.set(chunkUrl, promise);
+    return promise;
+  }
+
+  async function resolveSourceMapLocation(sourceFile) {
+    if (!sourceFile || typeof sourceFile !== "string") return sourceFile;
+    const match = sourceFile.match(/^(.+\.(?:js|mjs|cjs)):(\d+)(?::(\d+))?$/);
+    if (!match) return sourceFile;
+    const pathPart = match[1];
+    const lineNum = Number.parseInt(match[2], 10);
+    const colNum = match[3] ? Number.parseInt(match[3], 10) : 0;
+    if (!Number.isFinite(lineNum) || lineNum <= 0) return sourceFile;
+    if (!/(?:^|\/)(?:_next\/static|assets|chunks|build)\//.test(pathPart)) return sourceFile;
+    try {
+      const origin = typeof location !== "undefined" && location.origin && location.origin !== "null"
+        ? location.origin
+        : "";
+      if (!origin) return sourceFile;
+      const chunkUrl = new URL(pathPart.startsWith("/") ? pathPart : `/${pathPart}`, origin).href;
+      const map = await fetchSourceMap(chunkUrl);
+      const resolved = lookupSourceMapPosition(map, lineNum, colNum);
+      if (resolved && !isLibraryFrame(resolved)) return resolved;
+      return resolved || sourceFile;
+    } catch {
+      return sourceFile;
+    }
+  }
+
   function inspectElement(element) {
     const result = {
       tag: element.tagName ? element.tagName.toLowerCase() : null,
       reactComponents: null,
       sourceFile: null,
+      componentKey: null,
       vueComponent: null,
       vueComponents: null,
       framework: "unknown"
@@ -434,6 +614,7 @@
     if (react) {
       result.reactComponents = react.reactComponents;
       result.sourceFile = react.sourceFile || result.sourceFile;
+      result.componentKey = react.componentKey || null;
       result.framework = "react";
     }
 
@@ -447,7 +628,7 @@
     return result;
   }
 
-  document.addEventListener(REQUEST_EVENT, (event) => {
+  document.addEventListener(REQUEST_EVENT, async (event) => {
     let request;
     try {
       request = typeof event.detail === "string" ? JSON.parse(event.detail) : event.detail;
@@ -473,6 +654,7 @@
       tag: null,
       reactComponents: null,
       sourceFile: null,
+      componentKey: null,
       vueComponent: null,
       vueComponents: null,
       framework: "unknown"
@@ -480,6 +662,9 @@
 
     if (target) {
       Object.assign(response, inspectElement(target));
+      if (response.sourceFile) {
+        response.sourceFile = await resolveSourceMapLocation(response.sourceFile);
+      }
     }
 
     document.dispatchEvent(

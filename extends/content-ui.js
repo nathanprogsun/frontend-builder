@@ -428,7 +428,7 @@
       }
 
       let settled = false;
-      const timer = window.setTimeout(() => finish(null), 350);
+      const timer = window.setTimeout(() => finish(null), 900);
 
       function onResponse(event) {
         let data;
@@ -1359,6 +1359,7 @@
       vueComponent: (probe && probe.vueComponent) || null,
       vueComponents: (probe && probe.vueComponents) || null,
       sourceFile: (probe && probe.sourceFile) || null,
+      componentKey: (probe && probe.componentKey) || null,
       matchingElements: Array.isArray(d.matchingElements) ? d.matchingElements : undefined
     };
   }
@@ -1650,6 +1651,124 @@
   // Markdown export / clear
   // ---------------------------------------------------------------------------
 
+  function pxToTailwindScale(pxValue) {
+    const match = String(pxValue || "").trim().match(/^(-?\d+(?:\.\d+)?)px$/);
+    if (!match) return null;
+    const px = Number.parseFloat(match[1]);
+    if (!Number.isFinite(px)) return null;
+    if (px === 0) return "0";
+    const steps = px / 4;
+    if (Math.abs(steps - Math.round(steps)) < 0.01 && steps >= 0 && steps <= 96) {
+      return String(Math.round(steps));
+    }
+    if (px === 2) return "0.5";
+    if (px === 6) return "1.5";
+    if (px === 10) return "2.5";
+    if (px === 14) return "3.5";
+    return `[${Math.round(px * 100) / 100}px]`;
+  }
+
+  function mapBoxSpacing(prefix, raw) {
+    if (!raw || typeof raw !== "string") return [];
+    const parts = raw.trim().split(/\s+/);
+    if (!parts.length || parts.every((p) => p === "0px")) return [];
+    if (parts.length === 1) {
+      const s = pxToTailwindScale(parts[0]);
+      return s && s !== "0" ? [`${prefix}-${s}`] : [];
+    }
+    if (parts.length === 2) {
+      const out = [];
+      const sy = pxToTailwindScale(parts[0]);
+      const sx = pxToTailwindScale(parts[1]);
+      if (sy && sy !== "0") out.push(`${prefix}y-${sy}`);
+      if (sx && sx !== "0") out.push(`${prefix}x-${sx}`);
+      return out;
+    }
+    if (parts.length === 4) {
+      const [t, r, b, l] = parts;
+      if (t === b && r === l) return mapBoxSpacing(prefix, `${t} ${r}`);
+      const out = [];
+      const dirs = [["t", t], ["r", r], ["b", b], ["l", l]];
+      for (const [d, v] of dirs) {
+        const s = pxToTailwindScale(v);
+        if (s && s !== "0") out.push(`${prefix}${d}-${s}`);
+      }
+      return out;
+    }
+    return [];
+  }
+
+  function suggestTailwindClasses(styles) {
+    if (!styles || typeof styles !== "object") return [];
+    const hints = [];
+    if (styles.display === "flex") hints.push("flex");
+    else if (styles.display === "inline-flex") hints.push("inline-flex");
+    else if (styles.display === "grid") hints.push("grid");
+    else if (styles.display === "inline-grid") hints.push("inline-grid");
+    else if (styles.display === "none") hints.push("hidden");
+
+    if ((styles.display === "flex" || styles.display === "inline-flex") && styles.flexDirection === "column") {
+      hints.push("flex-col");
+    }
+    if (styles.gap && styles.gap !== "normal" && styles.gap !== "0px") {
+      const firstGap = String(styles.gap).trim().split(/\s+/)[0];
+      const g = pxToTailwindScale(firstGap);
+      if (g && g !== "0") hints.push(`gap-${g}`);
+    }
+    hints.push(...mapBoxSpacing("p", styles.padding));
+    hints.push(...mapBoxSpacing("m", styles.margin));
+
+    const radiusMap = {
+      "2px": "rounded-xs",
+      "4px": "rounded-sm",
+      "6px": "rounded-md",
+      "8px": "rounded-lg",
+      "12px": "rounded-xl",
+      "16px": "rounded-2xl",
+      "24px": "rounded-3xl",
+      "9999px": "rounded-full"
+    };
+    if (styles.borderRadius && styles.borderRadius !== "0px") {
+      const r = String(styles.borderRadius).trim();
+      hints.push(radiusMap[r] || `rounded-[${r}]`);
+    }
+
+    const fontMap = {
+      "12px": "text-xs",
+      "14px": "text-sm",
+      "16px": "text-base",
+      "18px": "text-lg",
+      "20px": "text-xl",
+      "24px": "text-2xl",
+      "30px": "text-3xl",
+      "36px": "text-4xl",
+      "48px": "text-5xl",
+      "60px": "text-6xl",
+      "72px": "text-7xl"
+    };
+    if (styles.fontSize) {
+      const fs = String(styles.fontSize).trim();
+      hints.push(fontMap[fs] || `text-[${fs}]`);
+    }
+
+    const weightMap = {
+      "300": "font-light",
+      "400": "font-normal",
+      "500": "font-medium",
+      "600": "font-semibold",
+      "700": "font-bold",
+      "800": "font-extrabold"
+    };
+    if (styles.fontWeight && weightMap[String(styles.fontWeight).trim()]) {
+      hints.push(weightMap[String(styles.fontWeight).trim()]);
+    }
+
+    if (styles.lineHeight && styles.fontSize && styles.lineHeight === styles.fontSize) {
+      hints.push("leading-none");
+    }
+    return hints;
+  }
+
   function buildMarkdown(annotations, runtimeErrors) {
     const lines = [];
     lines.push(`## Page Feedback: ${document.title || location.pathname}`);
@@ -1672,6 +1791,7 @@
       const vue = a.vueComponents || a.vueComponent;
       if (vue) lines.push(`- **Vue Components:** \`${vue}\``);
       if (a.sourceFile) lines.push(`- **Source:** \`${a.sourceFile}\``);
+      if (a.componentKey) lines.push(`- **Key:** \`${a.componentKey}\``);
       const styleEntries =
         a.computedStyles && typeof a.computedStyles === "object"
           ? Object.entries(a.computedStyles)
@@ -1680,6 +1800,10 @@
         lines.push(`- **Computed Styles:**`);
         for (const [prop, value] of styleEntries) {
           lines.push(`  - \`${prop}\`: \`${value}\``);
+        }
+        const twHints = suggestTailwindClasses(a.computedStyles);
+        if (twHints.length) {
+          lines.push(`- **Tailwind Hints:** \`${twHints.join(" ")}\``);
         }
       }
       if (a.nearbyText) lines.push(`- **Nearby Text:** ${a.nearbyText}`);
