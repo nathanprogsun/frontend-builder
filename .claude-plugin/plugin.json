@@ -1,0 +1,11 @@
+{
+  "name": "frontend-builder",
+  "version": "0.4.0",
+  "description": "Headless v0 workflow for coding agents: Next.js + shadcn/ui scaffolding, real-site design token extraction, CopyDom zero-drift visual edits, and automated visual diff verification.",
+  "author": {
+    "name": "nathanprogsun"
+  },
+  "repository": "https://github.com/nathanprogsun/frontend-builder",
+  "license": "MIT",
+  "skills": "./skills/"
+}

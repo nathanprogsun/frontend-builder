@@ -62,6 +62,8 @@ test("package.json matches the zero-server package contract and ships extends/",
   assert.deepEqual(pkg.files, [
     "bin/",
     "skill/",
+    "skills/",
+    ".claude-plugin/",
     "extractor/",
     "templates/",
     "extends/",

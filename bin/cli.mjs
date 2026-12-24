@@ -11,8 +11,8 @@
  *   doctor             Check Node, project, skill, Chrome extension, Chrome / Playwright
  */
 
-import { existsSync, statSync } from "node:fs";
-import { cp, mkdir, readFile, readdir, rename, rm, writeFile } from "node:fs/promises";
+import { existsSync, lstatSync, statSync } from "node:fs";
+import { cp, mkdir, readFile, readdir, rename, rm, symlink, writeFile } from "node:fs/promises";
 import path from "node:path";
 import os from "node:os";
 import { fileURLToPath } from "node:url";
@@ -386,6 +386,8 @@ function resolveDestinations(hostKeys, scope, projectDir) {
 async function copySkillTo(dest) {
   const skillSrc = path.join(PACKAGE_ROOT, "skill");
   const extractorSrc = path.join(PACKAGE_ROOT, "extractor");
+  const pluginSrc = path.join(PACKAGE_ROOT, ".claude-plugin");
+  const subSkillsSrc = path.join(PACKAGE_ROOT, "skills");
   if (!existsSync(path.join(skillSrc, "SKILL.md"))) {
     throw new Error(`Skill source is missing at ${skillSrc}`);
   }
@@ -393,6 +395,31 @@ async function copySkillTo(dest) {
   await rm(dest, { recursive: true, force: true });
   await cp(skillSrc, dest, { recursive: true, force: true });
   await cp(extractorSrc, path.join(dest, "extractor"), { recursive: true, force: true });
+  if (existsSync(pluginSrc)) {
+    await cp(pluginSrc, path.join(dest, ".claude-plugin"), { recursive: true, force: true });
+  }
+  if (existsSync(subSkillsSrc)) {
+    await cp(subSkillsSrc, path.join(dest, "skills"), { recursive: true, force: true });
+  }
+}
+
+async function linkSkillTo(canonicalDest, linkDest) {
+  if (path.resolve(canonicalDest) === path.resolve(linkDest)) return "canonical";
+  await mkdir(path.dirname(linkDest), { recursive: true });
+  try {
+    const st = lstatSync(linkDest);
+    if (st) await rm(linkDest, { recursive: true, force: true });
+  } catch {
+    // does not exist
+  }
+  const relTarget = path.relative(path.dirname(linkDest), canonicalDest);
+  try {
+    await symlink(relTarget || canonicalDest, linkDest, "dir");
+    return "symlink";
+  } catch {
+    await copySkillTo(linkDest);
+    return "copy";
+  }
 }
 
 async function cmdInstallSkill(args, flags) {
@@ -418,18 +445,20 @@ async function cmdInstallSkill(args, flags) {
       return;
     }
     selectedHosts = canonical === "all" ? hostKeys : [canonical];
+  } else if (flags.yes) {
+    selectedHosts = hostKeys;
   } else {
     log(style.bold("Select target host:"));
+    log(`  1) All hosts (.agents/skills + symlinks for Claude Code & Cursor) (Recommended)`);
     hostKeys.forEach((key, index) => {
-      log(`  ${index + 1}) ${hosts[key].label}`);
+      log(`  ${index + 2}) ${hosts[key].label}`);
     });
-    log(`  ${hostKeys.length + 1}) All hosts`);
     const answer = await ask("> ");
     const index = Number(answer) - 1;
-    if (index === hostKeys.length) {
+    if (index === 0) {
       selectedHosts = hostKeys;
-    } else if (Number.isInteger(index) && index >= 0 && index < hostKeys.length) {
-      selectedHosts = [hostKeys[index]];
+    } else if (Number.isInteger(index) && index >= 1 && index <= hostKeys.length) {
+      selectedHosts = [hostKeys[index - 1]];
     } else {
       fail("Invalid selection. Nothing was installed.");
       process.exitCode = 1;
@@ -443,12 +472,15 @@ async function cmdInstallSkill(args, flags) {
     process.exitCode = 1;
     return;
   }
+  if (!scope && flags.yes) {
+    scope = "project";
+  }
   if (!scope) {
     const projectDirForMenu = path.resolve(flags.dir ? String(flags.dir) : process.cwd());
     log("");
     log(style.bold("Select install scope:"));
-    log(`  1) Project (${projectDirForMenu}) — e.g. .claude/skills/frontend-builder`);
-    log(`  2) Global (${os.homedir()}) — e.g. ~/.claude/skills/frontend-builder`);
+    log(`  1) Project (${projectDirForMenu}/.agents/skills/frontend-builder)`);
+    log(`  2) Global (${os.homedir()}/.agents/skills/frontend-builder)`);
     const answer = await ask("> ");
     if (answer === "1") scope = "project";
     else if (answer === "2") scope = "global";
@@ -460,23 +492,43 @@ async function cmdInstallSkill(args, flags) {
   }
 
   const projectDir = path.resolve(flags.dir ? String(flags.dir) : process.cwd());
+  const canonicalDest =
+    scope === "global"
+      ? path.join(os.homedir(), ".agents", "skills", "frontend-builder")
+      : path.join(projectDir, ".agents", "skills", "frontend-builder");
+
   const destinations = resolveDestinations(selectedHosts, scope, projectDir);
   const installed = [];
 
-  for (const item of destinations) {
-    if (existsSync(item.dest) && !flags.yes && !flags.force) {
-      const answer = await ask(`${item.dest} already exists. Overwrite? (y/N) `);
-      if (!isYes(answer)) {
-        log(`Skipped ${item.dest}`);
-        continue;
-      }
+  // Always maintain a single canonical copy under .agents/skills/frontend-builder
+  if (existsSync(canonicalDest) && !flags.yes && !flags.force) {
+    const answer = await ask(`${canonicalDest} already exists. Overwrite? (y/N) `);
+    if (!isYes(answer)) {
+      log(`Skipped ${canonicalDest}`);
+      return;
     }
-    try {
-      await copySkillTo(item.dest);
+  }
+  try {
+    await copySkillTo(canonicalDest);
+    log(`  ${style.green("canonical")} .agents/skills: ${canonicalDest}`);
+  } catch (error) {
+    fail(`Failed to install canonical skill at ${canonicalDest}: ${error?.message || error}`);
+    process.exitCode = 1;
+    return;
+  }
+
+  for (const item of destinations) {
+    if (path.resolve(item.dest) === path.resolve(canonicalDest)) {
       installed.push(item);
       log(`  ${style.green("installed")} ${item.host}: ${item.dest}`);
+      continue;
+    }
+    try {
+      const mode = await linkSkillTo(canonicalDest, item.dest);
+      installed.push(item);
+      log(`  ${style.green(mode)} ${item.host}: ${item.dest} -> ${canonicalDest}`);
     } catch (error) {
-      fail(`Failed to install for ${item.host}: ${error?.message || error}`);
+      fail(`Failed to link for ${item.host}: ${error?.message || error}`);
       process.exitCode = 1;
     }
   }

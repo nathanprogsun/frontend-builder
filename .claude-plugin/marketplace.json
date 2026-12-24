@@ -1,0 +1,16 @@
+{
+  "name": "frontend-builder",
+  "owner": {
+    "name": "nathanprogsun"
+  },
+  "metadata": {
+    "description": "Headless v0 workflow plugin for coding agents (create, extract, build, edit, verify)."
+  },
+  "plugins": [
+    {
+      "name": "frontend-builder",
+      "source": "./",
+      "description": "Next.js + shadcn/ui scaffolding, real-site design token extraction, CopyDom zero-drift edits, and visual diff verification."
+    }
+  ]
+}
